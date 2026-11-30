@@ -495,10 +495,10 @@ fn is_transient_grpc_status(status: i64, message: &str) -> bool {
 
 /// 将非 0 的 gRPC 状态映射为失败。
 ///
-/// 瞬时状态（超时/不可用）→ `Err`：前端 react-query retry + keep-last-good
-/// 保留上次成功值，托盘保留旧快照；折叠成 `Ok(success:false)` 会因错误文案
-/// 匹配不到前端 `isTransientUsageError` 的任何瞬时模式而被当确定性失败，
-/// 一次服务端抖动就清掉展示值与 lastGood 快照。其余状态 → 确定性失败快照。
+/// 瞬时状态（超时/不可用）→ `Err`，类别标成瞬时：前端 react-query retry +
+/// keep-last-good 保留上次成功值，仓库里也留着旧快照；折叠成没标类别的
+/// `Ok(success:false)` 会按确定性失败算（凭据有效却没查到），一次服务端抖动就清掉
+/// 展示值与 lastGood 快照。其余状态 → 确定性失败快照。
 /// header（trailers-only 响应）与 body trailer 两条路径都必须走这里。
 fn grpc_status_failure(
     status: i64,
@@ -656,10 +656,10 @@ pub(crate) async fn query_grok_quota(
         ));
     }
 
-    // HTTP 408 与 grpc-status 4 同为服务端超时，以 Err 传播（前端 retry +
-    // keep-last-good）；折叠进下方通用分支会因前端 isTransientUsageError 只认
-    // 5xx/429 为瞬时而清掉 lastGood。CodexBar 的 shouldRetry 同样重试 408，
-    // 其余的 502/503/504 前端已按 5xx 识别为瞬时，维持 Ok(success:false)。
+    // HTTP 408 与 grpc-status 4 同为服务端超时，以 Err 传播、类别标成瞬时（前端 retry +
+    // keep-last-good）。CodexBar 的 shouldRetry 同样重试 408。其余的 502/503/504 走下方
+    // 通用分支：维持 Ok(success:false)，失败类别按状态码归成瞬时
+    // （`QuotaFailureKind::from_http_status`）。
     if status == reqwest::StatusCode::REQUEST_TIMEOUT {
         return Err(QuotaFetchError::transient(format!(
             "Transient HTTP failure (HTTP {status})"

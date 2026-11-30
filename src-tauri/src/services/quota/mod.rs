@@ -18,6 +18,7 @@
 //! 用的是同一份结果，`tests::quota_source_is_resolved_only_here` 守着这条边界。
 
 mod failure;
+mod fetch;
 mod forget;
 mod key;
 mod refresh;
@@ -31,7 +32,7 @@ pub use refresh::{
     read, refresh, refresh_interactive, tray_max_age, QuotaRequest, QuotaTrigger,
     TRAY_HOVER_MAX_AGE,
 };
-pub use source::{resolve, QuotaDisplay, QuotaRuntime, QuotaSource};
+pub use source::{resolve, QuotaDisplay, QuotaRuntime, QuotaSource, QuotaSourceSummary};
 #[cfg(test)]
 pub use store::QuotaShape;
 pub use store::{QuotaEntrySummary, QuotaRaw, QuotaStore};
@@ -55,13 +56,18 @@ mod tests {
         "UsageResult>",
         "QuotaEntry>",
         "QuotaRaw>",
+        "CodebuddyQuota>",
+        "WorkBuddyQuota>",
     ];
 
     const CFG_TEST: &str = "#[cfg(test)]";
+    /// 花括号各只写这一处：本文件自己也要过这个扫描，字面量里的花括号得成对。
+    const OPEN_BRACE: u8 = b'{';
+    const CLOSE_BRACE: u8 = b'}';
 
-    /// 生产代码：把每个 `#[cfg(test)]` 和紧跟着的那一项（`mod … { … }`、函数、`use …;`）
-    /// 抹成空白，其余原样留着——文件中间有一段测试代码，后面的生产代码照样要查。
-    /// 换行保留，行号对得上原文件。
+    /// 生产代码：把每个 `#[cfg(test)]` 和紧跟着的那一项（`mod … { … }`、函数、`use …;`、
+    /// 结构体字段、枚举成员）抹成空白，其余原样留着——文件中间有一段测试代码，后面的生产
+    /// 代码照样要查。换行保留，行号对得上原文件。
     fn production_part(source: &str) -> String {
         let bytes = source.as_bytes();
         let mut out = String::with_capacity(source.len());
@@ -69,24 +75,37 @@ mod tests {
         let mut search_from = 0;
         while let Some(found) = source[search_from..].find(CFG_TEST) {
             let start = search_from + found;
-            // 这一项到哪里结束：先遇到 `;` 就到它，先遇到 `{` 就到配对的 `}`
-            let mut depth = 0usize;
+            // 这一项到哪里结束：先遇到 `;` 就到它，先遇到 `{` 就到配对的 `}`。挂在字段、
+            // 成员、参数上的到这一项后面的 `,`；后面没有逗号（最后一项）时到外层的右括号
+            // 为止，那个括号是外层的，留着。圆括号、方括号、尖括号里的逗号不算这一项的结束。
+            let mut braces = 0usize;
+            let mut nested = 0usize;
             let mut end = bytes.len();
-            for (offset, byte) in bytes[start + CFG_TEST.len()..].iter().enumerate() {
-                match byte {
-                    b'{' => depth += 1,
-                    b'}' if depth > 0 => {
-                        depth -= 1;
-                        if depth == 0 {
-                            end = start + CFG_TEST.len() + offset + 1;
-                            break;
-                        }
-                    }
-                    b';' if depth == 0 => {
-                        end = start + CFG_TEST.len() + offset + 1;
+            let item = start + CFG_TEST.len();
+            for (offset, byte) in bytes[item..].iter().copied().enumerate() {
+                let at = item + offset;
+                let top = braces == 0 && nested == 0;
+                if byte == OPEN_BRACE {
+                    braces += 1;
+                } else if byte == CLOSE_BRACE && braces > 0 {
+                    braces -= 1;
+                    if braces == 0 && nested == 0 {
+                        end = at + 1;
                         break;
                     }
-                    _ => {}
+                } else if top && (byte == CLOSE_BRACE || byte == b')' || byte == b']') {
+                    end = at;
+                    break;
+                } else if top && (byte == b';' || byte == b',') {
+                    end = at + 1;
+                    break;
+                } else if braces == 0 && matches!(byte, b'(' | b'[' | b'<') {
+                    nested += 1;
+                } else if braces == 0 && nested > 0 && matches!(byte, b')' | b']' | b'>') {
+                    // `->`、`=>` 里的 `>` 不是括号
+                    if byte != b'>' || !matches!(bytes[at - 1], b'-' | b'=') {
+                        nested -= 1;
+                    }
                 }
             }
             out.push_str(&source[kept_from..start]);
@@ -122,6 +141,51 @@ mod tests {
             production.lines().position(|line| line == "fn c() {}"),
             source.lines().position(|line| line == "fn c() {}")
         );
+    }
+
+    /// `#[cfg(test)]` 挂在结构体字段、枚举成员上：只抹这一项（到它后面的逗号，或者外层的
+    /// 右括号之前），后面的字段、整个文件余下的生产代码都要留着接着查。
+    #[test]
+    fn production_part_drops_only_the_field_under_cfg_test() {
+        let source = "struct Manager {\n\
+            \x20   client: Client,\n\
+            \x20   #[cfg(test)]\n\
+            \x20   overrides: Mutex<HashMap<String, (u8, u8)>>,\n\
+            \x20   cache: RwLock<HashMap<String, SubscriptionQuota>>,\n\
+            \x20   #[cfg(test)]\n\
+            \x20   last: Option<TestProbe>\n\
+            }\n\
+            enum Mode {\n\
+            \x20   Live,\n\
+            \x20   #[cfg(test)]\n\
+            \x20   Fake { reply: String },\n\
+            \x20   Offline,\n\
+            }\n\
+            fn build(a: u8, #[cfg(test)] probe: TestProbe) -> u8 { a }\n\
+            fn later() { let _ = QuotaStore::new(); }\n";
+        let production = production_part(source);
+        for kept in [
+            "client: Client,",
+            "cache: RwLock<HashMap<String, SubscriptionQuota>>,",
+            "Live,",
+            "Offline,",
+            "fn build(a: u8, ) -> u8 { a }",
+            "fn later() { let _ = QuotaStore::new(); }",
+        ] {
+            assert!(production.contains(kept), "{kept}\n{production}");
+        }
+        for dropped in ["overrides", "TestProbe", "Fake", "cfg(test)"] {
+            assert!(!production.contains(dropped), "{dropped}\n{production}");
+        }
+        assert_eq!(
+            production.matches('{').count(),
+            production.matches('}').count()
+        );
+        assert_eq!(production.lines().count(), source.lines().count());
+        // 字段后面的生产代码里藏着的私有额度缓存照样查得到
+        assert!(production
+            .lines()
+            .any(|line| violation(line, false).is_some()));
     }
 
     fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -357,6 +421,186 @@ mod tests {
              reuse window, writes the store, emits usage-cache-updated and refreshes the tray. \
              Do not put results into AppState.quota_store yourself.",
             violations.join("\n  ")
+        );
+    }
+
+    /// 经统一刷新入口取数的额度命令：函数体里必须调 `quota::refresh` / `refresh_interactive`。
+    const QUOTA_FETCH_COMMANDS: &[&str] = &[
+        "get_subscription_quota",
+        "get_codex_oauth_quota",
+        "get_xai_oauth_quota",
+        "get_claude_account_quota",
+        "agy_account_quota",
+        "kimi_oauth_quota",
+        "codebuddy_account_quota",
+        "workbuddy_account_quota",
+        "queryProviderUsage",
+    ];
+    /// 名字里带 quota / usage / balance、但不经刷新入口的命令，各有原因。
+    const NOT_THROUGH_REFRESH: &[(&str, &str)] = &[
+        (
+            "copilot_get_usage",
+            "Copilot 卡片额度（三项额度各带次数）还没并入仓库，只靠前端的 useQuotaQuery 把关",
+        ),
+        (
+            "copilot_get_usage_for_account",
+            "同 copilot_get_usage，按账号查",
+        ),
+        (
+            "agy_account_last_quota",
+            "只读仓库和账号表里存下的上一次结果，不取数",
+        ),
+        ("quota_store_snapshot", "诊断：只读仓库的摘要和来源解析"),
+        ("get_provider_quota_sources", "只做来源解析，不取数"),
+        (
+            "get_balance",
+            "用量配置弹窗的「测试」：拿表单里还没保存的地址和 Key 试查，不属于哪张卡",
+        ),
+        ("get_coding_plan_quota", "同 get_balance，试查 Coding Plan"),
+        (
+            "testUsageScript",
+            "用量配置弹窗的「测试」：试跑还没保存的脚本，不落仓库",
+        ),
+        ("update_pi_provider_usage_script", "保存用量配置，不取数"),
+        ("get_usage_summary", "用量统计（本地会话日志），不是额度"),
+        ("get_usage_summary_by_app", "用量统计，不是额度"),
+        ("get_usage_trends", "用量统计，不是额度"),
+        ("get_usage_first_date", "用量统计，不是额度"),
+        ("get_session_usage_summary", "用量统计，不是额度"),
+        ("get_session_usage_last_sync", "用量统计，不是额度"),
+        ("sync_session_usage", "用量统计，不是额度"),
+        ("rebuild_codex_usage", "用量统计，不是额度"),
+        ("get_codex_sessions_disk_usage", "磁盘占用，不是额度"),
+    ];
+    const QUOTA_COMMAND_WORDS: &[&str] = &["quota", "usage", "balance"];
+    const REFRESH_CALLS: &[&str] = &["quota::refresh(", "quota::refresh_interactive("];
+
+    /// `lib.rs` 里 `generate_handler![…]` 注册的命令名（路径的最后一段）。
+    fn registered_commands(lib: &str) -> Vec<String> {
+        let list = lib
+            .split("generate_handler![")
+            .nth(1)
+            .and_then(|rest| rest.split("])").next())
+            .expect("generate_handler! list in lib.rs");
+        list.lines()
+            .map(|line| line.split("//").next().unwrap_or_default().trim())
+            .flat_map(|line| line.split(','))
+            .filter_map(|path| path.trim().rsplit("::").next())
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// `fn name(` 的函数体（到配对的右花括号为止）；找不到返回 `None`。
+    fn function_body<'a>(source: &'a str, name: &str) -> Option<&'a str> {
+        let start = source.find(&format!("fn {name}("))?;
+        let open = start + source[start..].find(OPEN_BRACE as char)?;
+        let mut depth = 0usize;
+        for (offset, byte) in source.as_bytes()[open..].iter().copied().enumerate() {
+            if byte == OPEN_BRACE {
+                depth += 1;
+            } else if byte == CLOSE_BRACE {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&source[open..=open + offset]);
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn command_scanners_read_names_and_bodies() {
+        let lib = "x.invoke_handler(tauri::generate_handler![\n\
+            commands::get_providers,\n\
+            // commands::old_one,\n\
+            commands::queryProviderUsage, commands::quota_store_snapshot,\n\
+            crate::other::path::get_balance,\n\
+            ])\n.run(commands::not_a_command)";
+        assert_eq!(
+            registered_commands(lib),
+            [
+                "get_providers",
+                "queryProviderUsage",
+                "quota_store_snapshot",
+                "get_balance"
+            ]
+        );
+        let source =
+            "pub async fn a_quota(app: X) -> R {\n    if x { quota::refresh(a).await }\n}\n\
+            pub fn b_quota() -> R { direct() }\n";
+        assert!(function_body(source, "a_quota")
+            .unwrap()
+            .contains("quota::refresh("));
+        assert_eq!(function_body(source, "b_quota"), Some("{ direct() }"));
+        assert_eq!(function_body(source, "quota"), None);
+    }
+
+    /// 注册给界面的额度命令都经统一刷新入口：名单里的命令函数体必须调刷新入口；名字里带
+    /// quota / usage / balance 的已注册命令必须在名单或例外表里表态。新加一个直接调取数
+    /// 函数的额度命令（绕开「只手动查询额度」、复用窗口、写仓库）过不了这里。
+    #[test]
+    fn registered_quota_commands_fetch_through_refresh() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let lib = std::fs::read_to_string(src.join("lib.rs")).expect("read lib.rs");
+        let registered = registered_commands(&lib);
+        let mut files = Vec::new();
+        rust_files(&src.join("commands"), &mut files);
+        let sources: Vec<String> = files
+            .iter()
+            .map(|path| production_part(&std::fs::read_to_string(path).expect("read source")))
+            .collect();
+        let exempt = |name: &str| {
+            NOT_THROUGH_REFRESH
+                .iter()
+                .any(|(exempt, _)| *exempt == name)
+        };
+
+        let mut problems = Vec::new();
+        for name in QUOTA_FETCH_COMMANDS {
+            if exempt(name) {
+                problems.push(format!("`{name}` is in both lists"));
+            }
+            if !registered.iter().any(|registered| registered == name) {
+                problems.push(format!("`{name}` is not registered in lib.rs"));
+            }
+            match sources
+                .iter()
+                .find_map(|source| function_body(source, name))
+            {
+                None => problems.push(format!("`{name}` not found under src/commands")),
+                Some(body) if !REFRESH_CALLS.iter().any(|call| body.contains(call)) => problems
+                    .push(format!(
+                        "`{name}` does not call quota::refresh / quota::refresh_interactive"
+                    )),
+                Some(_) => {}
+            }
+        }
+        for (name, reason) in NOT_THROUGH_REFRESH {
+            if reason.trim().is_empty() {
+                problems.push(format!("`{name}` is exempt without a reason"));
+            }
+            if !registered.iter().any(|registered| registered == name) {
+                problems.push(format!("`{name}` is exempt but no longer registered"));
+            }
+        }
+        for name in &registered {
+            let lower = name.to_lowercase();
+            let quota_like = QUOTA_COMMAND_WORDS.iter().any(|word| lower.contains(word));
+            if quota_like && !QUOTA_FETCH_COMMANDS.contains(&name.as_str()) && !exempt(name) {
+                problems.push(format!(
+                    "`{name}` looks like a quota command but is in neither list"
+                ));
+            }
+        }
+
+        assert!(
+            problems.is_empty(),
+            "quota commands and the refresh entry disagree:\n  {}\n\
+             A command that fetches quota must go through services::quota::refresh_interactive \
+             (add it to QUOTA_FETCH_COMMANDS). One that does not fetch, or fetches something \
+             that is not a card's quota, goes into NOT_THROUGH_REFRESH with its reason.",
+            problems.join("\n  ")
         );
     }
 

@@ -1122,7 +1122,7 @@ fn codex_provider(account_id: Option<&str>, enabled: Option<bool>) -> Provider {
 }
 
 #[test]
-fn managed_codex_quota_stays_out_of_the_app_wide_tray_cache() {
+fn managed_codex_quota_stays_out_of_the_app_wide_client_login_snapshot() {
     let source = |id| resolved_key(&AppType::Codex, &codex_provider(id, Some(true)));
     assert_eq!(
         source(Some("account-1")),
@@ -1358,7 +1358,7 @@ fn xai_oauth_card_tray_quota_reads_its_account_cache() {
     let view = || cached_usage_view(&cache, &en(), source.as_ref());
     assert_eq!(view(), None);
     cache.seed(
-        QuotaSourceKey::account(QuotaAccountService::Xai, "xai-1".to_string()),
+        QuotaSourceKey::account(QuotaAccountService::Xai, "xai-1"),
         make_quota("xai_oauth", true, vec![tier(TIER_FIVE_HOUR, 25.0)]),
     );
     assert_eq!(
@@ -1753,7 +1753,7 @@ fn claude_bound_card_tray_usage_defaults_on_and_reads_its_account() {
     );
     assert_eq!(label(), None);
     cache.seed(
-        QuotaSourceKey::account(QuotaAccountService::Claude, "acct-1".to_string()),
+        QuotaSourceKey::account(QuotaAccountService::Claude, "acct-1"),
         make_quota("claude", true, vec![tier(TIER_FIVE_HOUR, 25.0)]),
     );
     assert_eq!(label().as_deref(), Some("5-hour 75% left"));
@@ -1883,13 +1883,13 @@ fn managed_codex_tray_uses_bound_account_after_switch_or_rebind() {
     // Neither CLI nor stale provider-scoped data may fill an account miss.
     assert_eq!(label(&first), None);
     cache.seed(
-        QuotaSourceKey::account(QuotaAccountService::Codex, "account-1".to_string()),
+        QuotaSourceKey::account(QuotaAccountService::Codex, "account-1"),
         make_quota("codex_oauth", true, vec![tier(TIER_FIVE_HOUR, 12.0)]),
     );
     assert_eq!(label(&first).as_deref(), Some("5-hour 88% left"));
     assert_eq!(label(&second), None);
     cache.seed(
-        QuotaSourceKey::account(QuotaAccountService::Codex, "account-2".to_string()),
+        QuotaSourceKey::account(QuotaAccountService::Codex, "account-2"),
         make_quota("codex_oauth", true, vec![tier(TIER_FIVE_HOUR, 25.0)]),
     );
     assert_eq!(label(&second).as_deref(), Some("5-hour 75% left"));
@@ -1898,7 +1898,7 @@ fn managed_codex_tray_uses_bound_account_after_switch_or_rebind() {
     assert_eq!(label(&second).as_deref(), Some("5-hour 75% left"));
     // A late response for the previous account cannot overwrite this label.
     cache.seed(
-        QuotaSourceKey::account(QuotaAccountService::Codex, "account-1".to_string()),
+        QuotaSourceKey::account(QuotaAccountService::Codex, "account-1"),
         make_quota("codex_oauth", true, vec![tier(TIER_FIVE_HOUR, 40.0)]),
     );
     assert_eq!(label(&second).as_deref(), Some("5-hour 75% left"));
@@ -1908,7 +1908,7 @@ fn managed_codex_tray_uses_bound_account_after_switch_or_rebind() {
     assert_eq!(label(&disabled), None);
     assert_eq!(label(&second).as_deref(), Some("5-hour 75% left"));
     cache.seed(
-        QuotaSourceKey::account(QuotaAccountService::Codex, "account-2".to_string()),
+        QuotaSourceKey::account(QuotaAccountService::Codex, "account-2"),
         SubscriptionQuota::error(
             "codex_oauth",
             CredentialStatus::Expired,
@@ -1929,7 +1929,7 @@ fn native_codex_tray_still_uses_cli_subscription() {
     let mut native = codex_provider(None, Some(true));
     native.id = crate::database::CODEX_OFFICIAL_PROVIDER_ID.to_string();
     cache.seed(
-        QuotaSourceKey::account(QuotaAccountService::Codex, "account-1".to_string()),
+        QuotaSourceKey::account(QuotaAccountService::Codex, "account-1"),
         make_quota("codex_oauth", true, vec![tier(TIER_FIVE_HOUR, 12.0)]),
     );
     cache.seed(

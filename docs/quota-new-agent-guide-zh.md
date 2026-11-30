@@ -24,7 +24,7 @@
 
 - **来源键**（`services/quota/key.rs` 的 `QuotaSourceKey`）说明一份额度属于谁：`ClientLogin { app }` 是客户端自己的登录，`Account { service, account_id }` 是授权中心的账号，`Provider { app, provider_id }` 是第三方余额或自定义脚本。
 - **来源解析**（`services/quota/source.rs` 的 `resolve`）决定一张卡的额度属于哪个键、界面按哪种方式展示（`QuotaDisplay`）。只有后端解析，前端经 `get_provider_quota_sources` 拿结果。
-- **刷新入口**（`services/quota/refresh.rs`）决定这一次要不要真的去查：“只手动查询额度”、复用窗口、手动刷新绕过缓存都在这里。额度仓库只有它写。“只手动查询额度”拦的是查官方账号接口的请求：账号键、客户端登录键一定是；按供应商存的键看来源解析的结果（`QuotaSource::queries_official_api`），所以替一张卡刷新时用 `QuotaSource::request()` 拿请求，不要自己拿键拼。
+- **刷新入口**（`services/quota/refresh.rs`）决定这一次要不要真的去查：“只手动查询额度”、复用窗口、手动刷新绕过缓存都在这里。额度仓库只有它写。按来源键分派到各服务取数函数的代码在旁边的 `services/quota/fetch.rs`。“只手动查询额度”拦的是查官方账号接口的请求：账号键、客户端登录键一定是；按供应商存的键看来源解析的结果（`QuotaSource::queries_official_api`），所以替一张卡刷新时用 `QuotaSource::request()` 拿请求，不要自己拿键拼。
 - **前端登记表**（`src/components/quota/quotaRegistry.tsx` 的 `QUOTA_REGISTRY`）按 `QuotaDisplay.kind` 登记“怎么查、怎么转成额度行、套餐名从哪读”。供应商卡片的额度区、授权中心的额度列、“全部刷新”、副标题里的套餐、事件同步用的缓存键都从它取。
 
 ## 用量：应用表一行加一个导入器
@@ -63,7 +63,7 @@
 
 - 没登录返回 `SubscriptionQuota::not_found(...)`，界面和托盘都不显示。
 - 登录过期、令牌待刷新用对应的 `CredentialStatus`；上游 5xx、429 标成 `QuotaFailureKind::Transient`（`services/quota/failure.rs` 的 `from_http_status`）。失败类别由取数处给出，前端不匹配错误文案。
-- 没有结果可给、只能返回 `Err` 时，错误类型是 `QuotaFetchError`（同在 `failure.rs`），也要带类别：只有传输层错误（连不上、超时、读响应体中断）用 `QuotaFetchError::transient`；没有账号、读不到登录用 `no_credentials`（托盘不显示）；上游拒了凭据用 `login_expired`；其余用 `config`。只有一句文案的 `String` 经 `?` 转过来按配置错误算，不会被当成网络抖动一直重试。
+- 没有结果可给、只能返回 `Err` 时，错误类型是 `QuotaFetchError`（同在 `failure.rs`），也要带类别：只有传输层错误（连不上、超时、读响应体中断）用 `QuotaFetchError::transient`；没有账号、读不到登录用 `no_credentials`（托盘不显示）；上游拒了凭据用 `login_expired`；其余用 `config`。`String` 不会自动转成 `QuotaFetchError`，每个报错点都要用 `map_err` 明说类别。刷新入口只把瞬时的报错原样以 `Err` 交给界面（界面保留上一次的结果）；其余类别的报错换成带类别的失败结果返回，和取到一份失败结果一样写仓库、发事件。
 - 档名用现有的（`five_hour`、`seven_day`、`monthly` 等）就不用加文案。用了新档名要在 `src/components/quota/subscriptionQuotaLines.ts` 的 `TIER_I18N_KEYS` 登记，并在 8 个语言文件里各加 `subscription.<档名>` 和 `subscription.short.<档名>`；没登记的档名不显示。
 
 来源解析不用改：`resolve` 对开了官方订阅额度的官方卡已经返回 `ClientLogin`。应用在 `TRAY_APPS` 里的话托盘也直接可用。
@@ -78,12 +78,14 @@
 | --- | --- |
 | `src-tauri/src/services/quota/key.rs` | `QuotaAccountService` 加一个变体；`shape()` 里归到 `QuotaShape::Subscription` |
 | 取数函数所在的服务文件 | 按账号 id 查，返回 `SubscriptionQuota`（注意事项同捷径一） |
-| `src-tauri/src/services/quota/refresh.rs` | `fetch` 加一条分派；`interactive_max_age` 给出自动查询的复用窗口（一般是零，每次都查；取数很慢的才给窗口） |
+| `src-tauri/src/services/quota/fetch.rs` | `fetch` 加一条分派 |
+| `src-tauri/src/services/quota/refresh.rs` | `interactive_max_age` 给出自动查询的复用窗口（一般是零，每次都查；取数很慢的才给窗口） |
 | `src-tauri/src/services/quota/source.rs` | `QuotaDisplay` 加一个变体；`resolve` 加一条规则：什么样的卡属于这种账号、默认查不查、绑定的账号 id 是什么。同文件的测试表补上这种卡 |
 | `src-tauri/src/frontend_parity_tests.rs` | `quota_enums` 里的账号服务、展示方式列表各加一项（不加编译不过）；`quota_sources::cards()` 加一张这种卡。然后重新生成两份夹具：`CC_SWITCH_UPDATE_GOLDEN=1 cargo test backend_constants_match_shared_fixture` 和 `CC_SWITCH_UPDATE_GOLDEN=1 cargo test quota_sources_match_shared_fixture`，提交 `tests/config/backendConstants.json`、`tests/config/quotaSources.json` |
-| `src-tauri/src/commands/` 下这个应用的命令文件 | 加额度命令：拼出账号键，调 `quota::refresh_interactive(&app, key, trigger)`，把结果 `into_subscription()` 返回。照 `commands/kimi_oauth.rs` 的 `kimi_oauth_quota` |
+| `src-tauri/src/commands/` 下这个应用的命令文件 | 加额度命令：`trigger: QuotaTrigger` 是必填参数；拼出账号键（`QuotaSourceKey::account` 自己去掉账号 id 首尾的空白），调 `quota::refresh_interactive(&app, key, trigger)`，把结果 `into_subscription()` 返回。照 `commands/kimi_oauth.rs` 的 `kimi_oauth_quota` |
 | `src-tauri/src/lib.rs` | 在 `invoke_handler` 里注册这个命令 |
-| 删除账号、登出的路径 | 走授权中心通用命令的，在 `commands/auth.rs` 的 `quota_service` 加一条映射；自己有删除命令的，成功后调 `quota::forget_account`。否则删掉的账号在仓库里还留着快照 |
+| `src-tauri/src/services/quota/mod.rs` | 测试里的 `QUOTA_FETCH_COMMANDS` 加上这个命令名；前端 `tests/lib/quotaPolicyBoundary.test.ts` 的 `QUOTA_FETCH_COMMANDS` 同样加上 |
+| 删除账号、登出的路径 | 走授权中心通用命令的，在 `commands/auth.rs` 的 `QUOTA_SERVICES` 表加一行；自己有删除命令的，成功后调 `quota::forget_account`，并在同文件测试的 `removed_through_auth_center` 里写明。否则删掉的账号在仓库里还留着快照 |
 
 前端：
 
@@ -166,7 +168,7 @@ claudeAccount: withAccount("claudeAccount", {
 
 - 绑了账号的卡读不到自己的键时，不回退到客户端登录或脚本的键。
 - 关闭额度查询、删除卡片、删除账号、登出后，对应快照要清掉。卡片这一侧由 `quota::forget_unused` 处理，账号这一侧见捷径二表格最后一行。
-- 开了“只手动查询额度”时不自动查官方账号额度，已有结果照常显示；第三方余额和脚本不受影响。这由 `useQuotaQuery` 和刷新入口保证，hook 里不要自己读这个设置。
+- 开了“只手动查询额度”时不自动查官方账号额度，已有结果照常显示；第三方余额和脚本不受影响。这由 `useQuotaQuery` 和刷新入口保证，hook 里不要自己读这个设置。供应商卡片的脚本额度（`useUsageQuery`）前端不拦、只带 `trigger`，卡上存着官方模板时由后端拦下；没有快照可给时命令返回 `null`，卡片显示“点刷新查询额度”。
 - 用户隐藏的应用不发起额度查询。
 - 未登录、读不到凭据时不显示额度；登录过期和令牌待刷新分别提示。
 
@@ -186,7 +188,9 @@ claudeAccount: withAccount("claudeAccount", {
 | `quotaRegistry.tsx` 的 `satisfies`（typecheck） | 后端加了展示种类或账号服务，前端登记表没加 |
 | `tests/components/quotaRegistry.test.tsx` | 登记表声明的缓存键和查询 hook 实际用的不一致；账号行画不出来 |
 | `tests/components/ProviderCard.quotaSource.test.tsx` | `ProviderCard.tsx` 里重新出现来源判断或按服务引入额度组件 |
-| `tests/lib/quotaPolicyBoundary.test.ts` | 前端别处读“只手动查询额度”设置，或自己加复用窗口、强制刷新旁路；查询 hook 里不经 `useQuotaQuery` 直接调额度命令 |
+| `quota::tests::registered_quota_commands_fetch_through_refresh` | 注册了名字带 quota / usage / balance 的命令却没表态；名单里的额度命令函数体不调刷新入口 |
+| `commands::auth` 的 `auth_providers_and_quota_account_services_map_one_to_one` | 加了账号服务，却没说明它的账号删除、登出时在哪里清快照 |
+| `tests/lib/quotaPolicyBoundary.test.ts` | 前端别处读“只手动查询额度”设置，或自己加复用窗口、强制刷新旁路；查询 hook 里不经 `useQuotaQuery` 直接调额度命令；`src/lib/api/` 里新加的额度封装没进额度命令名单，或没把 `trigger` 传给后端 |
 | `tests/lib/registeredCommands.test.ts` | 注册了没有前端调用方的命令，或前端调了没注册的命令 |
 | `tests/config/localeParity.test.ts` | 语言文件的键不齐；JSX 里直接写了中文 |
 
@@ -208,4 +212,4 @@ pnpm exec vitest run
 pnpm knip
 ```
 
-排查“托盘和主窗口显示的额度不一样”：设置 → 数据 → 应用诊断日志 → “复制额度诊断信息”，得到额度仓库里每个键的形状、成败、时间戳和失败类别（账号与供应商 id 已打码）。
+排查“托盘和主窗口显示的额度不一样”“这张卡为什么不查额度”：设置 → 数据 → 应用诊断日志 → “复制额度诊断信息”，得到“只手动查询额度”开没开、额度仓库里每个键的形状、成败、现在还展不展示、时间戳和失败类别，以及界面上显示着的各应用下每张卡解析到的来源（键、展示种类、是不是官方接口；账号与供应商 id 已打码）。日志级别调到 debug 时，刷新入口每次的决定（被策略拦下、复用快照、取了数、报错及类别）各记一行 `[Quota]`。

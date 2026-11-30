@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
+import { useBackendGatedQuotaQuery } from "./quotaPolicy";
 import { providersApi } from "@/lib/api/providers";
 import { usageApi } from "@/lib/api/usage";
 import { sessionsApi } from "@/lib/api/sessions";
@@ -124,8 +125,10 @@ export const KEEP_LAST_GOOD_MS = 10 * 60 * 1000; // 10 分钟
  * 4xx、脚本/解析错误等）必须立即透出——用户改/删凭据后要马上看到，否则会一直显示过期
  * 额度直到窗口结束。没带类别的失败一律按确定性处理，绝不误掩盖。
  *
- * 注：纯传输层失败（send 失败/超时/读体中断）后端以 Err 返回 → invoke reject，到不了
- * 这里——那类失败由 [`resolveDisplayUsage`] 的 `rejected` 分支按同一窗口处理。
+ * 注：后端的额度命令只有瞬时的传输层失败（send 失败/超时/读体中断）以 Err 返回 →
+ * invoke reject，到不了这里——那类失败由 [`resolveDisplayUsage`] 的 `rejected` 分支按同一
+ * 窗口处理。取数以确定性的报错告终（没有账号、登录过期、配置错误）时后端返回的是带类别的
+ * 失败结果，和别的确定性失败一样走这里。
  */
 function isTransientFailure(result: UsageLikeResult): boolean {
   return !result.success && result.failureKind === "transient";
@@ -143,8 +146,9 @@ function isTransientFailure(result: UsageLikeResult): boolean {
  * **确定性失败**（鉴权/空 key/未知供应商/4xx 等）不仅立即透出，还会**清空 `lastGood`**：
  * 旧成功快照已不可信，否则随后一次网络抖动会把"配置/鉴权已失效"的旧额度重新复活。
  *
- * 会 reject 的传输层失败（网络/超时/读体中断，后端已转 Err）由 `rejected` 标志
- * 处理：react-query 保留的上次成功 `data` 是**陈旧**的，不能当新鲜成功无限期展示
+ * reject 只有一种：瞬时的传输层失败（网络/超时/读体中断，后端以 Err 返回；确定性的
+ * 报错不 reject，以带类别的失败结果返回）。由 `rejected` 标志处理：react-query 保留的
+ * 上次成功 `data` 是**陈旧**的，不能当新鲜成功无限期展示
  * ——同样只在 `keepMs` 窗口内（锚定上次真实成功时刻）继续展示，超窗后 `data`
  * 置空，由调用方合成失败占位透出。否则「彻底断网」反而比「单次 5xx」掩盖更久。
  */
@@ -221,9 +225,11 @@ export const useUsageQuery = (
       ? autoQueryInterval * 60 * 1000 // 与刷新间隔保持一致
       : 5 * 60 * 1000; // 默认 5 分钟
 
-  const query = useQuery<UsageResult>({
+  // 这条查询不被前端的「只手动查询额度」拦：第三方余额 / 脚本不受它约束。卡上存着官方
+  // 模板时由后端按 trigger 决定取不取数；被拦下又没有快照时返回 null（还没查过）。
+  const query = useBackendGatedQuotaQuery<UsageResult | null>({
     queryKey: usageKeys.script(providerId, appId),
-    queryFn: async () => usageApi.query(providerId, appId),
+    queryFn: (trigger) => usageApi.query(providerId, appId, trigger),
     enabled: enabled && !!providerId,
     refetchInterval:
       autoQueryInterval > 0
@@ -232,7 +238,7 @@ export const useUsageQuery = (
     refetchIntervalInBackground: true, // 后台也继续定时查询
     refetchOnWindowFocus: false,
     // 用量查询面向跨境/第三方端点，单次网络抖动或瞬时 5xx 不应直接判失败。
-    // 后端已把瞬时传输失败（网络/超时/读体中断）转成 Err → invoke reject，
+    // 后端只把瞬时传输失败（网络/超时/读体中断）以 Err 返回 → invoke reject，
     // retry 在此真正生效；reject 保留的旧 data 与 Ok(success:false) 的 5xx/429
     // 一样，只在 resolveDisplayUsage 的 keep-last-good 窗口内继续展示。
     retry: 1,
@@ -245,7 +251,7 @@ export const useUsageQuery = (
   // 每个 hook 实例各持一份 ref（按卡片维度）；ref 写入是幂等的（同份成功重复写无副作用）。
   const lastGoodRef = useRef<LastGoodUsage | null>(null);
   const { data, lastQueriedAt, lastGood } = resolveDisplayUsage(
-    query.data,
+    query.data ?? undefined,
     query.dataUpdatedAt,
     lastGoodRef.current,
     Date.now(),
@@ -266,6 +272,9 @@ export const useUsageQuery = (
           }
         : undefined),
     lastQueriedAt,
+    // 只手动查询额度、这张卡查的是官方账号接口、还没查过：界面放一句「点刷新查询额度」
+    // （首次手动加载期间也保留，让刷新图标继续转圈）
+    manualIdle: query.data === null && !query.isError,
   };
 };
 

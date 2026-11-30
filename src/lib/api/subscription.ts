@@ -101,6 +101,29 @@ export interface QuotaEntrySummary {
   lastSuccessAt: number | null;
   lastAttemptAt: number;
   failure: QuotaFailureKind | null;
+  /** 这个条目现在还拿不拿来展示：瞬时失败后上一次成功的结果过了展示窗口时为 false */
+  shown: boolean;
+}
+
+/** 诊断用：一张卡解析到的额度来源（只有分类信息）。 */
+export interface QuotaSourceSummary {
+  app: string;
+  providerId: string;
+  /** 额度属于授权中心的账号、但还定不出是哪个号时为 null */
+  key: QuotaSourceKey | null;
+  /** `QuotaDisplay.kind` */
+  displayKind: string;
+  /** 这张卡的额度查询打的是不是官方账号接口（「只手动查询额度」只拦这种） */
+  officialApi: boolean;
+}
+
+/** 后端 `quota_store_snapshot` 的结果。 */
+export interface QuotaDiagnostics {
+  /** 「只手动查询额度」开关 */
+  manualOnly: boolean;
+  entries: QuotaEntrySummary[];
+  /** 界面上显示着的各应用下，每张查额度的卡解析到的来源 */
+  sources: QuotaSourceSummary[];
 }
 
 export const subscriptionApi = {
@@ -166,7 +189,10 @@ export const subscriptionApi = {
     invoke("get_balance", { baseUrl, apiKey }),
   getProviderQuotaSources: (app: string): Promise<ProviderQuotaSources> =>
     invoke("get_provider_quota_sources", { app }),
-  /** 诊断用：后端额度仓库里现在有哪些快照（不带原始结果）。 */
-  getQuotaStoreSnapshot: (): Promise<QuotaEntrySummary[]> =>
+  /**
+   * 诊断用：「只手动查询额度」开没开、后端额度仓库里现在有哪些快照（不带原始结果）、
+   * 各卡解析到的额度来源。
+   */
+  getQuotaStoreSnapshot: (): Promise<QuotaDiagnostics> =>
     invoke("quota_store_snapshot"),
 };

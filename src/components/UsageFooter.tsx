@@ -12,6 +12,7 @@ import {
 } from "@/components/quota/subscriptionQuotaLines";
 import type { QuotaTier } from "@/types/subscription";
 import { QuotaBars, QuotaLines } from "@/components/quota/QuotaLines";
+import { ManualQuotaIdle } from "@/components/quota/QuotaFooter";
 import { useQuotaDisplay } from "@/components/quota/useQuotaDisplay";
 import {
   balanceLine,
@@ -116,12 +117,21 @@ const UsageFooter: React.FC<UsageFooterProps> = ({
     isFetching: loading,
     isError,
     lastQueriedAt,
+    manualIdle,
     refetch,
   } = useUsageQuery(providerId, appId, {
     enabled: usageEnabled,
     autoQueryInterval,
   });
   const refresh = () => refetch();
+
+  // 只手动查询额度、卡上存的是官方模板、还没查过：和官方账号额度一样放一句「未查询」，
+  // 不画成查询失败
+  if (usageEnabled && manualIdle) {
+    return (
+      <ManualQuotaIdle inline={inline} loading={loading} refetch={refresh} />
+    );
+  }
 
   // 只在启用用量查询且有数据时显示。后端把瞬时传输失败转成了 reject：有缓存
   // 成功值时 react-query 保留 data 照常展示；首次查询就失败则 data 为空——

@@ -132,7 +132,7 @@ fn pick_grokbuild_quota(
 pub async fn get_xai_oauth_quota(
     app: tauri::AppHandle,
     account_id: Option<String>,
-    trigger: Option<QuotaTrigger>,
+    trigger: QuotaTrigger,
     state: State<'_, XaiOAuthState>,
 ) -> Result<SubscriptionQuota, String> {
     let resolved = resolve_account_id(&*state.0.read().await, account_id).await;

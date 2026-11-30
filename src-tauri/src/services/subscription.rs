@@ -1748,7 +1748,7 @@ pub async fn get_claude_account_quota(
             Some((slot, secret, plan))
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(|error| QuotaFetchError::config(error.to_string()))?
     };
     let Some((slot, secret, plan)) = found else {
         return Ok(ClaudeAccountQuota::without_plan(
@@ -1788,7 +1788,7 @@ pub async fn get_claude_account_quota(
         usage::read_cached(&profile, &account_uuid)
     })
     .await
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| QuotaFetchError::config(error.to_string()))?;
     Ok(with_plan(account_quota_with_cache(
         direct,
         cached,
@@ -1815,7 +1815,7 @@ async fn get_local_claude_quota() -> Result<SubscriptionQuota, QuotaFetchError> 
         usage::read_cached(&slot.global_config(), account_uuid_of(&account))
     })
     .await
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| QuotaFetchError::config(error.to_string()))?;
     Ok(account_quota_with_cache(direct, cached, now_millis()))
 }
 

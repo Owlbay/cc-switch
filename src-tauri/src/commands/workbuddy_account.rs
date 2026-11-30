@@ -145,7 +145,7 @@ fn open_workbuddy() -> Result<(), String> {
 pub async fn workbuddy_account_quota(
     app: tauri::AppHandle,
     account_id: String,
-    trigger: Option<QuotaTrigger>,
+    trigger: QuotaTrigger,
 ) -> Result<WorkBuddyQuota, String> {
     let key = QuotaSourceKey::account(QuotaAccountService::Workbuddy, account_id);
     quota::refresh_interactive(&app, key, trigger)

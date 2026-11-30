@@ -5,7 +5,7 @@
 //! - 时效：快照比 `max_age` 新就直接给它；
 //! - 强制：`max_age` 为零时绕过时效（手动刷新同时绕过策略）。
 //!
-//! 取数本身仍是各服务现有的函数，按来源键分派（[`fetch`]）。结果先写仓库，再发
+//! 取数本身仍是各服务现有的函数，按来源键分派（`super::fetch`）。结果先写仓库，再发
 //! `usage-cache-updated` 事件，再合并刷新托盘。各额度命令、托盘悬停、托盘面板都从这里走；
 //! `tests::quota_is_written_only_through_refresh` 守着“别处不直接写仓库”。
 
@@ -16,7 +16,12 @@ use serde::Deserialize;
 use tauri::{Emitter, Manager};
 
 use super::failure::{classify, QuotaFailureKind, QuotaFetchError};
+use super::fetch::{
+    drop_agy_quota_of_previous_login, fetch, missing_state, normalized,
+    note_agy_client_login_owner, restamp_reused_workbuddy, serial_gate, AgyLogin, Fetched,
+};
 use super::key::{QuotaAccountService, QuotaSourceKey};
+use super::source::QuotaSource;
 use super::store::{QuotaEntry, QuotaRaw, QuotaShape, QuotaStore};
 use crate::app_config::AppType;
 use crate::services::claude_account::AccountPlan;
@@ -59,6 +64,8 @@ pub struct QuotaRequest {
     official: bool,
     /// 没查到的结果也按 `max_age` 复用，不另套 [`FAILURE_MAX_AGE`]
     failures_wait_max_age: bool,
+    /// 替一张卡查时它解析好的额度来源：脚本查询路径按它决定官方模板查哪个账号
+    source: Option<QuotaSource>,
 }
 
 impl QuotaRequest {
@@ -71,7 +78,21 @@ impl QuotaRequest {
             lang: None,
             official,
             failures_wait_max_age: false,
+            source: None,
         }
+    }
+
+    /// 这次是替一张卡查的，`source` 是它解析好的来源：查的是不是官方接口以它为准，取数时
+    /// 也带着它。
+    pub fn resolved(mut self, source: &QuotaSource) -> Self {
+        self = self.official_api(source.queries_official_api());
+        self.source = Some(source.clone());
+        self
+    }
+
+    /// 替一张卡查时它解析好的来源。
+    pub fn source(&self) -> Option<&QuotaSource> {
+        self.source.as_ref()
     }
 
     /// 按供应商存的键查的是不是官方账号接口：来源解析的结果说了算
@@ -117,51 +138,40 @@ impl From<QuotaSourceKey> for QuotaRequest {
     }
 }
 
-/// 取数处给出的一次结果。
-pub(crate) struct Fetched {
-    pub raw: QuotaRaw,
-    /// 同一份结果还属于这些键（agy 当前登录的号：客户端登录的键和它的账号键是同一份）
-    pub also: Vec<QuotaSourceKey>,
-    /// Claude 账号凭据里记的套餐，随结果带回给命令
-    pub claude_plan: Option<AccountPlan>,
-    /// Antigravity：这份结果是替 agy 登着的哪个号实时查的（不知道是哪个号时为 `None`）
-    pub agy_live_account: Option<String>,
-}
-
-impl<T: Into<QuotaRaw>> From<T> for Fetched {
-    fn from(raw: T) -> Self {
-        Self {
-            raw: raw.into(),
-            also: Vec::new(),
-            claude_plan: None,
-            agy_live_account: None,
-        }
-    }
-}
-
 /// 一次刷新的结果。
 #[derive(Debug, Clone)]
 pub struct Refreshed {
-    /// 取了数就是这次取到的那份（带失败类别）；没取数就是仓库里现在该展示的那份，
-    /// 仓库里也没有时是一份对应形状的空结果。
+    /// 取了数就是这次取到的那份（带失败类别；取数以确定性的报错告终时是仓库里那份失败
+    /// 占位）；没取数就是仓库里现在该展示的那份，仓库里也没有时是一份对应形状的空结果。
     pub raw: QuotaRaw,
     /// 这次有没有真的去取数
     pub fetched: bool,
+    /// 没取数、仓库里也没有这个键的快照（被「只手动查询额度」拦下、还没查过）：`raw` 是空结果
+    pub absent: bool,
     /// 这次写了仓库里的哪些键
     pub written: Vec<QuotaSourceKey>,
     pub claude_plan: Option<AccountPlan>,
-    agy_live_account: Option<String>,
+    pub(super) agy_live_account: Option<String>,
 }
 
 impl Refreshed {
     fn existing(store: &QuotaStore, key: &QuotaSourceKey) -> Self {
-        let raw = store
-            .with_entry(key, |entry| entry.shown().cloned())
-            .flatten()
-            .unwrap_or_else(|| QuotaRaw::absent(key.shape()));
+        // 条目在、但上一次成功已经过了展示窗口（或从没成功过）：给一份失败结果，界面才有
+        // 失败提示和重试入口，不会整块消失
+        let found = store.with_entry(key, |entry| match entry.shown() {
+            Some(raw) => raw.clone(),
+            None if classify(entry.raw()).is_some() => entry.raw().clone(),
+            None => QuotaRaw::failure(
+                key.shape(),
+                entry.failure().unwrap_or(QuotaFailureKind::Transient),
+                "",
+            ),
+        });
+        let absent = found.is_none();
         Self {
-            raw,
+            raw: found.unwrap_or_else(|| QuotaRaw::absent(key.shape())),
             fetched: false,
+            absent,
             written: Vec::new(),
             claude_plan: None,
             agy_live_account: None,
@@ -199,7 +209,7 @@ pub fn tray_max_age(key: &QuotaSourceKey) -> Duration {
     }
 }
 
-fn is_agy(key: &QuotaSourceKey) -> bool {
+pub(super) fn is_agy(key: &QuotaSourceKey) -> bool {
     match key {
         QuotaSourceKey::ClientLogin { app } => *app == AppType::Agy,
         QuotaSourceKey::Account { service, .. } => *service == QuotaAccountService::Agy,
@@ -263,8 +273,10 @@ fn reusable(
 /// 刷新入口的核心（不碰应用句柄，方便测试）：策略、时效、强制、取数、写仓库。
 ///
 /// `gate` 是慢查询的串行锁：排到之后先再看一眼时效，前一个请求刚查完就直接用它的结果，
-/// 不另查一次。取数报错时按报错带的类别在仓库里记一次失败（传输层失败是瞬时，已有数据
-/// 不动；其余是确定性的，覆盖旧数据），再原样返回 `Err`。
+/// 不另查一次。取数报错时按报错带的类别在仓库里记一次失败：
+/// - 瞬时（传输层失败）：已有数据不动，原样返回 `Err`——界面的查询以 reject 保留上次的结果；
+/// - 其余类别是确定性的：覆盖旧数据，返回 `Ok`，结果就是仓库里那份带类别的失败占位，
+///   和取到一份失败结果一样往下走（发事件、界面立刻收掉旧额度）。
 pub(crate) async fn refresh_with<F, Fut>(
     store: &QuotaStore,
     manual_only: bool,
@@ -308,236 +320,30 @@ where
             Ok(Refreshed {
                 raw,
                 fetched: true,
+                absent: false,
                 written,
                 claude_plan: fetched.claude_plan,
                 agy_live_account: fetched.agy_live_account,
             })
         }
         Err(error) => {
-            store.put_error(key.clone(), &error);
-            Err(error)
+            let entry = store.put_error(key.clone(), &error);
+            if error.kind == QuotaFailureKind::Transient {
+                return Err(error);
+            }
+            let raw = entry
+                .map(|entry| entry.raw().clone())
+                .unwrap_or_else(|| QuotaRaw::failure(key.shape(), error.kind, &error.message));
+            Ok(Refreshed {
+                raw,
+                fetched: true,
+                absent: false,
+                written: vec![key.clone()],
+                claude_plan: None,
+                agy_live_account: None,
+            })
         }
     }
-}
-
-/// Antigravity 起 agy 进程的查询一次只跑一个（一次七八秒）。
-static AGY_LIVE_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-/// WorkBuddy 的本地通道一次只开一条会话。
-static WORKBUDDY_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// 客户端登录的键下那份 Antigravity 额度是替哪个号查的（不知道是哪个号时为 `None`）。
-/// agy 的登录会在别处被换掉（切号、终端里 `/login`），键还是那个键，额度已经是别人的了。
-static AGY_CLIENT_LOGIN_OWNER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-
-/// 这次刷新写了客户端登录的键：记下那份额度是替哪个号查的。没写到那个键（按账号查、
-/// 没查到）时不动——那个键下还是上一份结果，归属也还是上一个号。
-fn note_agy_client_login_owner(written: &[QuotaSourceKey], live_account: &Option<String>) {
-    let client_login = QuotaSourceKey::client_login(AppType::Agy);
-    if !written.contains(&client_login) {
-        return;
-    }
-    if let Ok(mut owner) = AGY_CLIENT_LOGIN_OWNER.lock() {
-        owner.clone_from(live_account);
-    }
-}
-
-/// agy 换了登录之后，客户端登录的键下那份额度是上一个号的：清掉，不拿来复用也不再显示。
-async fn drop_agy_quota_of_previous_login(
-    app: &tauri::AppHandle,
-    store: &QuotaStore,
-    key: &QuotaSourceKey,
-) {
-    let client_login = matches!(key, QuotaSourceKey::ClientLogin { app } if *app == AppType::Agy);
-    // 「查不了、给的是上次查到的」那种本来就不复用，每次都会重读，不用清
-    let live_result = store
-        .with_entry(key, |entry| {
-            entry.failure() != Some(QuotaFailureKind::Unavailable)
-        })
-        .unwrap_or(false);
-    if !client_login || !live_result || !crate::services::agy_account::keychain::supported() {
-        return;
-    }
-    let Some(accounts) = app.try_state::<crate::commands::AgyAccountState>() else {
-        return;
-    };
-    let current = accounts.0.current_account_id().await;
-    let owner = AGY_CLIENT_LOGIN_OWNER
-        .lock()
-        .map(|owner| owner.clone())
-        .unwrap_or_default();
-    if owner != current {
-        store.invalidate(key);
-    }
-}
-
-/// 这个键的查询要不要排队。只有慢查询串行（Claude 账号的锁在它自己的取数函数里），
-/// 其余靠界面的查询库去重。
-async fn serial_gate(
-    app: &tauri::AppHandle,
-    key: &QuotaSourceKey,
-) -> Option<&'static tokio::sync::Mutex<()>> {
-    match key {
-        QuotaSourceKey::Account {
-            service: QuotaAccountService::Workbuddy,
-            ..
-        } => Some(&WORKBUDDY_GATE),
-        _ if is_agy(key) => {
-            let account_id = match key {
-                QuotaSourceKey::Account { account_id, .. } => Some(account_id.as_str()),
-                _ => None,
-            };
-            // 只给快照的号（不是 agy 当前登录、或网关在用）不起 agy，不用排队
-            let accounts = app.try_state::<crate::commands::AgyAccountState>()?;
-            crate::commands::agy_queries_live(&accounts.0, account_id)
-                .await
-                .then_some(&AGY_LIVE_GATE)
-        }
-        _ => None,
-    }
-}
-
-fn missing_state(name: &str) -> String {
-    format!("{name} state is unavailable")
-}
-
-/// 按来源键分派到对应的取数函数。每种键、每家账号服务都要在这里有一条。
-async fn fetch(app: &tauri::AppHandle, request: &QuotaRequest) -> Result<Fetched, QuotaFetchError> {
-    use crate::commands;
-
-    match &request.key {
-        QuotaSourceKey::ClientLogin { app: app_type } => match app_type {
-            AppType::Agy => fetch_agy(app, None).await,
-            AppType::GrokBuild => {
-                let xai = app.try_state::<commands::XaiOAuthState>();
-                commands::query_grokbuild_quota_with_managed_fallback(
-                    xai.as_deref(),
-                    request.with_plan,
-                )
-                .await
-                .map(Fetched::from)
-            }
-            _ => crate::services::subscription::get_subscription_quota(app_type.as_str())
-                .await
-                .map(Fetched::from),
-        },
-        QuotaSourceKey::Account {
-            service,
-            account_id,
-        } => match service {
-            QuotaAccountService::Codex => {
-                let state = app
-                    .try_state::<commands::CodexOAuthState>()
-                    .ok_or_else(|| missing_state("Codex OAuth"))?;
-                commands::query_codex_oauth_quota_for(&state.0, account_id)
-                    .await
-                    .map(Fetched::from)
-            }
-            QuotaAccountService::Claude => {
-                let found = crate::services::subscription::get_claude_account_quota(
-                    crate::config::get_app_config_dir(),
-                    account_id.clone(),
-                )
-                .await?;
-                Ok(Fetched {
-                    claude_plan: found.plan,
-                    ..Fetched::from(found.quota)
-                })
-            }
-            QuotaAccountService::Xai => {
-                let state = app
-                    .try_state::<commands::XaiOAuthState>()
-                    .ok_or_else(|| missing_state("xAI OAuth"))?;
-                commands::query_xai_oauth_quota_for(
-                    &state,
-                    Some(account_id.clone()),
-                    request.with_plan,
-                )
-                .await
-                .map(Fetched::from)
-            }
-            QuotaAccountService::Agy => fetch_agy(app, Some(account_id)).await,
-            QuotaAccountService::Copilot => {
-                let state = app
-                    .try_state::<commands::CopilotAuthState>()
-                    .ok_or_else(|| missing_state("Copilot"))?;
-                commands::copilot_account_usage(&state, Some(account_id))
-                    .await
-                    .map(Fetched::from)
-            }
-            QuotaAccountService::Kimi => {
-                let state = app
-                    .try_state::<crate::services::kimi_oauth::KimiOAuthManager>()
-                    .ok_or_else(|| missing_state("Kimi OAuth"))?;
-                state.quota(account_id).await.map(Fetched::from)
-            }
-            QuotaAccountService::Codebuddy => {
-                let state = app
-                    .try_state::<commands::CodebuddyAccountState>()
-                    .ok_or_else(|| missing_state("CodeBuddy"))?;
-                state
-                    .0
-                    .quota(account_id, request.lang.as_deref().unwrap_or("zh"))
-                    .await
-                    .map(Fetched::from)
-            }
-            QuotaAccountService::Workbuddy => {
-                let state = app
-                    .try_state::<commands::WorkBuddyAccountState>()
-                    .ok_or_else(|| missing_state("WorkBuddy"))?;
-                crate::services::workbuddy_account::account_quota(
-                    std::sync::Arc::clone(&state.0),
-                    account_id.clone(),
-                )
-                .await
-                .map(Fetched::from)
-            }
-        },
-        QuotaSourceKey::Provider {
-            app: app_type,
-            provider_id,
-        } => commands::query_usage_by_script(app, app_type, provider_id)
-            .await
-            .map(Fetched::from),
-    }
-}
-
-/// Antigravity 的额度只来自 `agy -p /usage`。agy 现在登着的号实时查到的那份，客户端登录
-/// 的键和它的账号键是同一份，两个键都写；不能切号的平台不按账号写。
-async fn fetch_agy(
-    app: &tauri::AppHandle,
-    account_id: Option<&str>,
-) -> Result<Fetched, QuotaFetchError> {
-    let Some(accounts) = app.try_state::<crate::commands::AgyAccountState>() else {
-        return crate::services::subscription_agy::get_agy_subscription_quota()
-            .await
-            .map(Fetched::from);
-    };
-    let fetched = crate::commands::fetch_agy_quota(&accounts.0, account_id).await?;
-    let also = match (account_id, &fetched.live_account) {
-        (None, Some(current)) => vec![QuotaSourceKey::account(QuotaAccountService::Agy, current)],
-        (Some(_), Some(_)) => vec![QuotaSourceKey::client_login(AppType::Agy)],
-        (_, None) => Vec::new(),
-    };
-    Ok(Fetched {
-        also,
-        agy_live_account: fetched.live_account,
-        ..Fetched::from(fetched.quota)
-    })
-}
-
-/// 不能切号的平台查到的是 agy 自己的 `/usage`，不是哪个账号的：按客户端登录的键存。
-fn normalized(mut request: QuotaRequest) -> QuotaRequest {
-    let agy_account = matches!(
-        request.key,
-        QuotaSourceKey::Account {
-            service: QuotaAccountService::Agy,
-            ..
-        }
-    );
-    if agy_account && !crate::services::agy_account::keychain::supported() {
-        request.key = QuotaSourceKey::client_login(AppType::Agy);
-    }
-    request
 }
 
 fn shape_name(shape: QuotaShape) -> &'static str {
@@ -573,55 +379,15 @@ fn emit_updated(
     }
 }
 
-/// WorkBuddy 的额度只有当前登录的号能实时查，结果里带着「是不是当前登录」。没取数、给的
-/// 是仓库里那份时，这个标记是查的时候盖的：之后换了号，它就不是当前登录了。
-fn restamp_workbuddy(raw: &mut QuotaRaw, still_current: bool) {
-    let QuotaRaw::Workbuddy(quota) = raw else {
-        return;
-    };
-    if quota.current && !still_current {
-        quota.current = false;
-        quota.unavailable = Some(crate::services::workbuddy_account::QuotaUnavailable::NotCurrent);
-    }
-}
-
-/// 没取数就给出的 WorkBuddy 快照：先按现在的登录重新盖一遍「是不是当前登录」
-/// （只读本地登录状态，不连 WorkBuddy）。
-async fn restamp_reused_workbuddy(
-    app: &tauri::AppHandle,
-    key: &QuotaSourceKey,
-    raw: &mut QuotaRaw,
-) {
-    let QuotaSourceKey::Account {
-        service: QuotaAccountService::Workbuddy,
-        account_id,
-    } = key
-    else {
-        return;
-    };
-    if !matches!(raw, QuotaRaw::Workbuddy(quota) if quota.current) {
-        return;
-    }
-    let Some(state) = app.try_state::<crate::commands::WorkBuddyAccountState>() else {
-        return;
-    };
-    let still_current = crate::services::workbuddy_account::is_current_account(
-        std::sync::Arc::clone(&state.0),
-        account_id.clone(),
-    )
-    .await;
-    restamp_workbuddy(raw, still_current);
-}
-
 /// 刷新一个来源的额度。
 ///
 /// - `trigger` 为自动、且开了「只手动查询额度」时，查官方账号接口的请求不取数，返回现有快照；
 /// - 快照比 `max_age` 新就直接返回它；`max_age` 为零每次都查；
 /// - 取了数：先写仓库，再发 `usage-cache-updated`，再合并刷新托盘。
 ///
-/// `Err` 是取数以报错告终（没有结果）：仓库里按报错的类别记一次失败——传输层失败（网络、
-/// 超时）是瞬时，其余是确定性的；不发事件——界面的查询以 reject 保留上次的结果，事件会把
-/// 它盲写掉。
+/// `Err` 只有一种：取数以瞬时的报错告终（传输层失败：网络、超时）。仓库里记一次瞬时
+/// 失败，不发事件——界面的查询以 reject 保留上次的结果，事件会把它盲写掉。其余类别的报错
+/// 是确定性的，和失败结果一样以 `Ok` 返回（带类别的失败占位），照常写仓库、发事件。
 pub async fn refresh(
     app: &tauri::AppHandle,
     request: impl Into<QuotaRequest>,
@@ -644,17 +410,21 @@ async fn refresh_request(
 ) -> Result<Refreshed, QuotaFetchError> {
     let state = app
         .try_state::<AppState>()
-        .ok_or_else(|| missing_state("App"))?;
+        .ok_or_else(|| QuotaFetchError::config(missing_state("App")))?;
     let manual_only = crate::settings::get_settings().official_quota_manual_only;
-    // 被策略拦下的先放行：下面两步都要读 agy 的登录（钥匙串）
+    // 被策略拦下的先放行：下面几步要读 agy 的登录（钥匙串）
     if blocked_by_policy(request, trigger, manual_only) {
+        log_decision(request, trigger, "blocked");
         return Ok(Refreshed::existing(&state.quota_store, &request.key));
     }
-    drop_agy_quota_of_previous_login(app, &state.quota_store, &request.key).await;
+    // agy 的登录一次刷新只读一次钥匙串，清旧号的额度、排队、取数都用这一次读到的
+    let agy_login = AgyLogin::read(app, &request.key).await;
+    drop_agy_quota_of_previous_login(&state.quota_store, &request.key, &agy_login);
     if let Some(existing) = reusable(&state.quota_store, manual_only, request, max_age, trigger) {
+        log_decision(request, trigger, "reused");
         return Ok(existing);
     }
-    let gate = serial_gate(app, &request.key).await;
+    let gate = serial_gate(app, &request.key, &agy_login).await;
     let outcome = refresh_with(
         &state.quota_store,
         manual_only,
@@ -662,32 +432,57 @@ async fn refresh_request(
         max_age,
         trigger,
         gate,
-        || fetch(app, request),
+        || fetch(app, request, &agy_login),
     )
     .await;
     match &outcome {
         Ok(refreshed) if refreshed.fetched => {
+            match classify(&refreshed.raw) {
+                None => log_decision(request, trigger, "fetched"),
+                Some(kind) => log_decision(request, trigger, &format!("fetched {kind:?}")),
+            }
             note_agy_client_login_owner(&refreshed.written, &refreshed.agy_live_account);
             for key in &refreshed.written {
                 emit_updated(app, key, request.card.as_ref(), &refreshed.raw);
             }
             crate::tray::schedule_tray_refresh(app);
         }
-        Ok(_) => {}
-        Err(_) => crate::tray::schedule_tray_refresh(app),
+        // 排队时前一个请求刚查完：用的是它的结果
+        Ok(_) => log_decision(request, trigger, "reused"),
+        Err(error) => {
+            log_decision(request, trigger, &format!("err {:?}", error.kind));
+            crate::tray::schedule_tray_refresh(app);
+        }
     }
     outcome
 }
 
-/// 界面上的额度命令用的刷新：时效按键取（见 [`interactive_max_age`]）。没带 `trigger` 的
-/// 调用按手动算——宁可多查一次，也不让用户点的刷新被策略或复用窗口吞掉。
+/// 诊断日志里怎么称呼一个来源：只有键的种类和它属于哪个服务 / 应用，不带账号、供应商 id。
+fn source_label(key: &QuotaSourceKey) -> String {
+    match key {
+        QuotaSourceKey::ClientLogin { app } => format!("clientLogin/{}", app.as_str()),
+        QuotaSourceKey::Account { service, .. } => format!("account/{service:?}"),
+        QuotaSourceKey::Provider { app, .. } => format!("provider/{}", app.as_str()),
+    }
+}
+
+/// 刷新入口每次的决定记一条调试日志：谁发起的、查的是哪类来源、结果是被策略拦下、复用了
+/// 快照、取了数（带失败类别）还是报错。不记账号 id、令牌和原始结果。
+fn log_decision(request: &QuotaRequest, trigger: QuotaTrigger, outcome: &str) {
+    log::debug!(
+        "[Quota] {} official={} trigger={trigger:?} -> {outcome}",
+        source_label(&request.key),
+        request.official,
+    );
+}
+
+/// 界面上的额度命令用的刷新：时效按键取（见 [`interactive_max_age`]）。
 pub async fn refresh_interactive(
     app: &tauri::AppHandle,
     request: impl Into<QuotaRequest>,
-    trigger: Option<QuotaTrigger>,
+    trigger: QuotaTrigger,
 ) -> Result<Refreshed, String> {
     let request = normalized(request.into());
-    let trigger = trigger.unwrap_or(QuotaTrigger::Manual);
     let max_age = interactive_max_age(&request.key, trigger);
     refresh(app, request, max_age, trigger).await
 }
@@ -818,7 +613,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(!empty.fetched && empty.written.is_empty());
+        assert!(!empty.fetched && empty.absent && empty.written.is_empty());
         assert!(!empty.raw.success(), "没有快照时不编造额度");
         assert!(!store.contains(&key), "策略拦下的刷新不写仓库");
 
@@ -834,7 +629,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(!cached.fetched);
+        assert!(!cached.fetched && !cached.absent);
         assert_eq!(plan_of(&cached.raw), Some("cached"), "已有缓存照常给出");
         assert_eq!(fetcher.calls(), 0);
 
@@ -1114,54 +909,50 @@ mod tests {
         QuotaSourceKey::client_login(AppType::Claude)
     }
 
-    /// 取数以报错告终：按报错带的类别记。只有传输层失败是瞬时（旧数据留着）；没有账号、
-    /// 登录过期、配置错误都立即透出、覆盖旧数据；没标类别的一句文案按配置错误算。
+    /// 取数以报错告终：按报错带的类别记。只有传输层失败是瞬时——旧数据留着，报错原样
+    /// 往上传（界面以 reject 保留上次的结果）。没有账号、登录过期、配置错误是确定性的：
+    /// 覆盖旧数据，以 `Ok` 返回仓库里那份带类别的失败占位（界面和托盘一起收掉旧额度）。
     #[tokio::test]
     async fn fetch_errors_are_recorded_under_their_own_kind() {
         use QuotaFailureKind::*;
-        let cases: Vec<(&str, QuotaFetchError, QuotaFailureKind, bool)> = vec![
+        let cases: Vec<(&str, QuotaFetchError, QuotaFailureKind)> = vec![
             (
                 "网络错误",
                 QuotaFetchError::transient("Network error: timed out"),
                 Transient,
-                true,
             ),
             (
                 "授权中心里没有这个号",
                 QuotaFetchError::no_credentials("account not found"),
                 NoCredentials,
-                false,
             ),
             (
                 "上游 401",
                 QuotaFetchError::login_expired("HTTP 401"),
                 LoginExpired,
-                false,
             ),
             (
                 "供应商不存在",
                 QuotaFetchError::config("provider not found"),
                 ConfigError,
-                false,
             ),
             (
-                "只有一句文案：保守按确定性失败",
-                QuotaFetchError::from("Codex OAuth state is unavailable".to_string()),
+                "程序内部的问题",
+                QuotaFetchError::config("Codex OAuth state is unavailable"),
                 ConfigError,
-                false,
             ),
         ];
-        for key in [third_party(), official()] {
-            for (name, error, kind, keeps_data) in &cases {
+        let workbuddy = QuotaSourceKey::account(QuotaAccountService::Workbuddy, "wb");
+        let codebuddy = QuotaSourceKey::account(QuotaAccountService::Codebuddy, "cb");
+        for key in [third_party(), official(), workbuddy, codebuddy] {
+            for (name, error, kind) in &cases {
                 let store = QuotaStore::new();
                 let fetcher = Fetcher::new();
-                let good: QuotaRaw = match key.shape() {
-                    QuotaShape::Script => script(true).into(),
-                    _ => good("cached").into(),
-                };
-                store.put(key.clone(), good);
+                if let Some(good) = good_of(key.shape()) {
+                    store.put(key.clone(), good);
+                }
 
-                let returned = fetcher
+                let outcome = fetcher
                     .run(
                         &store,
                         false,
@@ -1170,133 +961,193 @@ mod tests {
                         QuotaTrigger::Manual,
                         Err(error.clone()),
                     )
-                    .await
-                    .unwrap_err();
-                assert_eq!(&returned, error, "{name}：报错原样往上传");
-
+                    .await;
                 let entry = store.get(&key).unwrap();
                 assert_eq!(entry.failure(), Some(*kind), "{name}");
-                assert_eq!(entry.raw().success(), *keeps_data, "{name}");
-                if !keeps_data {
+
+                if *kind == Transient {
+                    assert_eq!(&outcome.unwrap_err(), error, "{name}：报错原样往上传");
+                    if good_of(key.shape()).is_some() {
+                        assert!(entry.raw().success(), "{name}：旧数据留着");
+                    }
+                    continue;
+                }
+                let refreshed =
+                    outcome.unwrap_or_else(|e| panic!("{name}：确定性失败不走 Err: {e}"));
+                assert!(refreshed.fetched && !refreshed.absent, "{name}");
+                assert_eq!(refreshed.written, vec![key.clone()], "{name}：照常发事件");
+                assert!(!refreshed.raw.success(), "{name}");
+                assert_eq!(refreshed.raw.shape(), key.shape(), "{name}");
+                assert!(
+                    refreshed.raw.to_json().to_string().contains(&error.message),
+                    "{name}：报错文案在结果里"
+                );
+                assert!(!entry.raw().success(), "{name}：旧数据被覆盖");
+                // WorkBuddy 的结果只分「没登录」和「没查成」，类别记在条目上
+                if key.shape() != QuotaShape::Workbuddy {
+                    assert_eq!(classify(&refreshed.raw), Some(*kind), "{name}");
                     assert_eq!(classify(entry.raw()), Some(*kind), "{name}");
                 }
             }
         }
     }
 
-    /// Antigravity：客户端登录键下那份额度归谁，只在这次结果确实写进那个键时才更新。
-    /// 切号后第一次按账号查没查到（那个键没写），归属还是上一个号——下一次按客户端登录查
-    /// 时才认得出那份额度是上一个号的。
-    #[tokio::test]
-    async fn agy_client_login_owner_follows_what_was_written_under_that_key() {
-        let owner = || AGY_CLIENT_LOGIN_OWNER.lock().unwrap().clone();
-        let client_login = QuotaSourceKey::client_login(AppType::Agy);
-        let bob = QuotaSourceKey::account(QuotaAccountService::Agy, "bob");
-        let fetch = |raw: SubscriptionQuota| {
-            let also = vec![client_login.clone()];
-            move || async move {
-                Ok(Fetched {
-                    also,
-                    agy_live_account: Some("bob".to_string()),
-                    ..Fetched::from(raw)
-                })
-            }
-        };
-        let store = QuotaStore::new();
-        store.put(client_login.clone(), good("alice"));
-        *AGY_CLIENT_LOGIN_OWNER.lock().unwrap() = Some("alice".to_string());
-        let by_account = QuotaRequest::new(bob.clone());
-
-        // 切到 bob 之后第一次按账号查，没查到：客户端登录的键没写，还是 alice 的
-        let failed_first = refresh_with(
-            &store,
-            false,
-            &by_account,
-            Duration::ZERO,
-            QuotaTrigger::Manual,
-            None,
-            fetch(failed(QuotaFailureKind::ConfigError)),
-        )
-        .await
-        .unwrap();
-        note_agy_client_login_owner(&failed_first.written, &failed_first.agy_live_account);
-        assert_eq!(failed_first.written, vec![bob.clone()]);
-        assert_eq!(owner().as_deref(), Some("alice"));
-        assert_eq!(
-            store.with_entry(&client_login, |e| plan_of(e.raw()).map(str::to_string)),
-            Some(Some("alice".to_string()))
-        );
-
-        // 查到了：两个键都写，归属换成 bob
-        let succeeded = refresh_with(
-            &store,
-            false,
-            &by_account,
-            Duration::ZERO,
-            QuotaTrigger::Manual,
-            None,
-            fetch(good("bob")),
-        )
-        .await
-        .unwrap();
-        note_agy_client_login_owner(&succeeded.written, &succeeded.agy_live_account);
-        assert_eq!(succeeded.written, vec![bob, client_login.clone()]);
-        assert_eq!(owner().as_deref(), Some("bob"));
-
-        // 不知道是哪个号查的（不能切号的平台）：写了就记成不知道
-        note_agy_client_login_owner(&[client_login], &None);
-        assert_eq!(owner(), None);
+    /// 这种形状的一份成功结果（WorkBuddy、CodeBuddy 的测试里不造）。
+    fn good_of(shape: QuotaShape) -> Option<QuotaRaw> {
+        match shape {
+            QuotaShape::Script => Some(script(true).into()),
+            QuotaShape::Subscription => Some(good("cached").into()),
+            QuotaShape::Codebuddy | QuotaShape::Workbuddy => None,
+        }
     }
 
-    /// WorkBuddy：复用窗口里（或被策略拦下时）给出的快照，「是不是当前登录」按现在的登录
-    /// 重新盖：换了号就不再标成当前登录，数据照给。
+    /// 没取数（被策略拦下、复用）时给出的结果：仓库里没有这个键是空结果并标明 `absent`；
+    /// 条目在、但上一次成功已经过了展示窗口（或从没成功过）时是一份失败结果，不是空结果
+    /// ——不然卡片的额度区整块消失、没有失败提示。
     #[test]
-    fn reused_workbuddy_snapshot_is_restamped_with_the_current_login() {
-        use crate::services::workbuddy_account::{QuotaUnavailable, WorkBuddyQuota};
-        let snapshot = || {
-            serde_json::from_value(serde_json::json!({
-                "total": 10.0, "remaining": 4.0, "used": 6.0, "queriedAt": 1
-            }))
-            .expect("snapshot fixture")
-        };
-        let live = || {
-            QuotaRaw::Workbuddy(WorkBuddyQuota {
-                snapshot: Some(snapshot()),
-                current: true,
-                unavailable: None,
-                error: None,
-            })
-        };
-        let stamp = |mut raw: QuotaRaw, still_current| {
-            restamp_workbuddy(&mut raw, still_current);
-            match raw {
-                QuotaRaw::Workbuddy(quota) => {
-                    (quota.current, quota.unavailable, quota.snapshot.is_some())
-                }
-                other => panic!("unexpected shape: {other:?}"),
-            }
-        };
-        assert_eq!(stamp(live(), true), (true, None, true), "还是当前号：原样");
-        assert_eq!(
-            stamp(live(), false),
-            (false, Some(QuotaUnavailable::NotCurrent), true),
-            "换了号：不再标成当前登录"
-        );
+    fn existing_snapshot_is_a_failure_once_the_last_good_data_has_expired() {
+        let now = now_millis();
+        for key in [third_party(), official()] {
+            let good = good_of(key.shape()).unwrap();
+            let store = QuotaStore::new();
 
-        // 本来就不是当前号的、别的形状的结果都不动
-        let not_current = QuotaRaw::Workbuddy(WorkBuddyQuota {
-            snapshot: Some(snapshot()),
-            current: false,
-            unavailable: Some(QuotaUnavailable::NotRunning),
-            error: None,
-        });
-        assert_eq!(
-            stamp(not_current, false),
-            (false, Some(QuotaUnavailable::NotRunning), true)
-        );
-        let mut other: QuotaRaw = good("pro").into();
-        restamp_workbuddy(&mut other, false);
-        assert_eq!(plan_of(&other), Some("pro"));
+            let nothing = Refreshed::existing(&store, &key);
+            assert!(nothing.absent && !nothing.fetched);
+            assert!(!nothing.raw.success());
+
+            // 刚成功过，又瞬时失败：窗口内照常给上一次成功的
+            store.put_at(key.clone(), good.clone(), now - 60_000);
+            store.put_error_at(key.clone(), &QuotaFetchError::transient("timed out"), now);
+            let kept = Refreshed::existing(&store, &key);
+            assert!(!kept.absent);
+            assert!(kept.raw.success(), "{key:?}");
+
+            // 上一次成功已经过了展示窗口
+            store.invalidate(&key);
+            store.put_at(key.clone(), good, now - KEEP_LAST_GOOD_MS - 1);
+            store.put_error_at(key.clone(), &QuotaFetchError::transient("timed out"), now);
+            assert!(store
+                .with_entry(&key, |entry| entry.shown().is_none())
+                .unwrap());
+            let expired = Refreshed::existing(&store, &key);
+            assert!(!expired.absent, "条目还在：不是「没查过」");
+            assert!(!expired.raw.success(), "{key:?}");
+            assert_eq!(expired.raw.shape(), key.shape());
+            assert_eq!(classify(&expired.raw), Some(QuotaFailureKind::Transient));
+
+            // 从没成功过，一上来就连不上：给那次失败本身（带着报错文案）
+            store.invalidate(&key);
+            store.put_error_at(key.clone(), &QuotaFetchError::transient("dns failure"), now);
+            let never = Refreshed::existing(&store, &key);
+            assert!(!never.absent && !never.raw.success());
+            assert_eq!(classify(&never.raw), Some(QuotaFailureKind::Transient));
+            assert!(never.raw.to_json().to_string().contains("dns failure"));
+        }
+    }
+
+    /// 只手动查询额度：展示为脚本、但脚本查询路径打的是官方账号接口的卡（第三方卡上存着
+    /// 开着的官方订阅模板），主窗口的自动轮询不发请求——没有快照时标明「没查过」，
+    /// 有快照时照常给；用户点刷新照查。普通第三方脚本卡照常自动查。
+    #[tokio::test]
+    async fn manual_only_stops_auto_polling_of_script_cards_that_query_official_apis() {
+        use crate::provider::Provider;
+        use crate::services::quota::{resolve, QuotaDisplay, QuotaRuntime};
+        use serde_json::json;
+
+        let card = |template: &str| -> Provider {
+            serde_json::from_value(json!({
+                "id": "relay",
+                "name": "Relay",
+                "category": "third_party",
+                "settingsConfig": {
+                    "env": { "ANTHROPIC_BASE_URL": "https://relay.example.test" },
+                },
+                "meta": { "usage_script": {
+                    "enabled": true,
+                    "language": "javascript",
+                    "code": "",
+                    "templateType": template,
+                } },
+            }))
+            .expect("provider fixture")
+        };
+        let request_of = |template: &str| {
+            let source = resolve(&AppType::Claude, &card(template), &QuotaRuntime::default())
+                .expect("card queries its usage");
+            assert!(
+                matches!(source.display, QuotaDisplay::Script { .. }),
+                "{template}：界面按脚本额度画"
+            );
+            let request = source.request().expect("stored by provider");
+            assert_eq!(request.key, third_party());
+            (request, source.queries_official_api())
+        };
+
+        {
+            let template = "official_subscription";
+            let (request, official_api) = request_of(template);
+            assert!(official_api, "{template}");
+            let store = QuotaStore::new();
+            let fetcher = Fetcher::new();
+            let poll = |trigger| {
+                fetcher.request(
+                    &store,
+                    true,
+                    &request,
+                    Duration::ZERO,
+                    trigger,
+                    Ok(script(true).into()),
+                )
+            };
+
+            let idle = poll(QuotaTrigger::Auto).await.unwrap();
+            assert!(!idle.fetched && idle.absent, "{template}：没查过");
+            assert_eq!(fetcher.calls(), 0, "{template}：自动轮询不发官方请求");
+
+            let manual = poll(QuotaTrigger::Manual).await.unwrap();
+            assert!(manual.fetched && manual.raw.success(), "{template}");
+            assert_eq!(fetcher.calls(), 1);
+
+            let shown = poll(QuotaTrigger::Auto).await.unwrap();
+            assert!(!shown.fetched && !shown.absent, "{template}");
+            assert!(shown.raw.success(), "{template}：已有结果照常显示");
+            assert_eq!(fetcher.calls(), 1);
+
+            // 没开「只手动查询」：照常自动查
+            let fetched = fetcher
+                .request(
+                    &store,
+                    false,
+                    &request,
+                    Duration::ZERO,
+                    QuotaTrigger::Auto,
+                    Ok(script(true).into()),
+                )
+                .await
+                .unwrap();
+            assert!(fetched.fetched);
+        }
+
+        // 第三方余额 / 自定义脚本不是官方账号：只手动查询不拦它
+        for template in ["balance", "custom"] {
+            let (request, official_api) = request_of(template);
+            assert!(!official_api, "{template}");
+            let store = QuotaStore::new();
+            let fetcher = Fetcher::new();
+            let polled = fetcher
+                .request(
+                    &store,
+                    true,
+                    &request,
+                    Duration::ZERO,
+                    QuotaTrigger::Auto,
+                    Ok(script(true).into()),
+                )
+                .await
+                .unwrap();
+            assert!(polled.fetched && !polled.absent, "{template}");
+            assert_eq!(fetcher.calls(), 1, "{template}");
+        }
     }
 
     /// 「这个号现在查不了」的结果从不复用：它变成当前登录的号之后，下一次就要真的去查。

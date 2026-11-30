@@ -723,17 +723,23 @@ impl AgyAccountManager {
     /// 号不会自己冒出来）。没登录、读不到、格式不认识、没收录、或用户在 CC Switch 里
     /// 删过这个号时为 `None`。
     pub async fn current_account_id(&self) -> Option<String> {
-        if !keychain::supported() {
-            return None;
-        }
-        let mut store = self.store.lock().await;
-        let live = match self.read_live(&store, false).await {
-            Ok(live) => live,
+        match self.try_current_account_id().await {
+            Ok(current) => current,
             Err(error) => {
                 log::warn!("[AgyAccount] 读取 agy 当前登录失败: {error}");
-                return None;
+                None
             }
-        };
+        }
+    }
+
+    /// 同 [`Self::current_account_id`]，但钥匙串读不出来时报错，不当成「没登录」：
+    /// 调用方要分清「换了号」和「这次没读到」。
+    pub async fn try_current_account_id(&self) -> Result<Option<String>, AppError> {
+        if !keychain::supported() {
+            return Ok(None);
+        }
+        let mut store = self.store.lock().await;
+        let live = self.read_live(&store, false).await?;
         let (id, changed) = absorb(&mut store, live, false, false);
         if changed {
             if let Err(error) = self.persist(&store) {
@@ -741,7 +747,7 @@ impl AgyAccountManager {
             }
         }
         remember(&store, Some(id.clone()));
-        id
+        Ok(id)
     }
 
     /// 记下 agy 登着这个号时查到的额度。

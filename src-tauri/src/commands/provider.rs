@@ -104,7 +104,7 @@ pub async fn add_provider(
 
 /// 供应商改过或删了之后：这个应用下已经没有卡指向的额度快照立即清掉（关了用量查询、
 /// 换了来源、卡被删），不等托盘下次重建。
-fn forget_unused_quota(state: &AppState, app_type: &AppType) {
+pub(super) fn forget_unused_quota(state: &AppState, app_type: &AppType) {
     // 只读数据库里的行（不合并原生配置、不碰文件）；读不到就不清，留给下一次改动
     let Ok(providers) = state.db.get_all_providers(app_type) else {
         return;
@@ -115,6 +115,23 @@ fn forget_unused_quota(state: &AppState, app_type: &AppType) {
         providers.values(),
         &QuotaRuntime::load(),
     );
+}
+
+/// 通用供应商的子供应商落在这几个应用下：删除、同步之后各清一遍。
+const UNIVERSAL_CHILD_APPS: [AppType; 3] = [AppType::Claude, AppType::Codex, AppType::Gemini];
+
+/// 一次供应商写入的结果原样往下传；写成了就清掉 `apps` 下已经没有卡指向的额度快照。
+pub(super) fn forgetting_unused_quota<T, E>(
+    state: &AppState,
+    apps: &[AppType],
+    written: Result<T, E>,
+) -> Result<T, E> {
+    if written.is_ok() {
+        for app_type in apps {
+            forget_unused_quota(state, app_type);
+        }
+    }
+    written
 }
 
 #[tauri::command]
@@ -235,7 +252,8 @@ pub async fn remove_provider_from_live_config(
     let app_type = AppType::from_str(&app)?;
     let state = state.inner().clone();
     Ok(tauri::async_runtime::spawn_blocking(move || {
-        ProviderService::remove_from_live_config(&state, app_type, &id).map(|_| true)
+        let removed = ProviderService::remove_from_live_config(&state, app_type.clone(), &id);
+        forgetting_unused_quota(&state, &[app_type], removed).map(|_| true)
     })
     .await
     .map_err(|e| format!("供应商从应用移除任务失败: {e}"))??)
@@ -627,6 +645,16 @@ pub async fn get_provider_quota_sources(
     .map_err(|e| format!("读取额度来源任务失败: {e}"))?
 }
 
+/// 按这张卡存的用量配置查一次额度（脚本形状的结果），经统一刷新入口取数。
+///
+/// - `Ok(Some(..))`：成功，或带着失败类别的失败结果。确定性失败（401、脚本报错、未知
+///   供应商、没有账号等）覆盖仓库里的旧额度，托盘据此收掉数字；瞬时失败的结果（上游
+///   5xx / 429）仓库里留着上一次成功的结果。
+/// - `Ok(None)`：没查——被「只手动查询额度」拦下，仓库里也没有这张卡的快照。界面显示
+///   「未查询」，不当成失败。
+/// - `Err`：只有瞬时的传输层失败（网络 / 超时）。仓库里记一次瞬时失败、不发事件：前端
+///   react-query reject 保留上次 data；发了事件，失败快照会经 useUsageCacheBridge 盲写回
+///   query 缓存，抹掉 reject 本该保留的旧值。
 #[allow(non_snake_case)]
 #[tauri::command]
 pub async fn queryProviderUsage(
@@ -634,16 +662,9 @@ pub async fn queryProviderUsage(
     state: State<'_, AppState>,
     #[allow(non_snake_case)] providerId: String, // 使用 camelCase 匹配前端
     app: String,
-    trigger: Option<QuotaTrigger>,
-) -> Result<crate::provider::UsageResult, String> {
+    trigger: QuotaTrigger,
+) -> Result<Option<crate::provider::UsageResult>, String> {
     let app_type = AppType::from_str(&app)?;
-    // 取数可能以两种形式失败：
-    //   1) Ok(UsageResult { success: false, .. })，带着失败类别。确定性失败（401、脚本
-    //      报错、未知供应商等）覆盖仓库里的旧额度，托盘据此收掉数字；瞬时失败（上游
-    //      5xx / 429）仓库里留着上一次成功的结果。
-    //   2) Err(String) —— 传输层失败（网络/超时）及 Copilot fetch 等。在仓库里记一次
-    //      瞬时失败、不 emit：前端 react-query reject 保留上次 data；否则失败快照会经
-    //      useUsageCacheBridge 盲写回 query 缓存，抹掉 reject 本该保留的旧值。
     let provider = state
         .db
         .get_provider_rows(&app_type)
@@ -653,45 +674,49 @@ pub async fn queryProviderUsage(
         .as_ref()
         .and_then(|provider| quota::resolve(&app_type, provider, &QuotaRuntime::load()));
     // 查的是不是官方账号接口、卡上是不是开着官方订阅模板，都读来源解析的结果
-    let official_api = source
-        .as_ref()
-        .is_some_and(QuotaSource::queries_official_api);
     let official_subscription = source
         .as_ref()
         .is_some_and(QuotaSource::runs_official_subscription_template);
     let card = |key| {
-        QuotaRequest::new(key)
-            .official_api(official_api)
-            .for_card(app_type.clone(), &providerId)
+        let request = QuotaRequest::new(key).for_card(app_type.clone(), &providerId);
+        match &source {
+            Some(source) => request.resolved(source),
+            None => request,
+        }
     };
 
-    match usage_slot(&app_type, &providerId, source) {
+    match usage_slot(&app_type, &providerId, source.as_ref()) {
         Some(UsageSlot::Script(key)) => {
             let refreshed = quota::refresh_interactive(&app_handle, card(key), trigger).await?;
+            if refreshed.absent {
+                return Ok(None);
+            }
             refreshed
                 .raw
                 .into_script()
+                .map(Some)
                 .ok_or_else(|| "unexpected usage result shape".to_string())
         }
         // 官方订阅模板替授权中心的 xAI 账号查：按账号刷新（和授权中心那一行是同一份），
         // 再换成脚本结果的形状给卡片
         Some(UsageSlot::XaiAccount(key)) if official_subscription => {
             let refreshed = quota::refresh_interactive(&app_handle, card(key), trigger).await?;
+            if refreshed.absent {
+                return Ok(None);
+            }
             let result = refreshed
                 .raw
                 .into_subscription()
                 .map(subscription_as_usage)
                 .ok_or_else(|| "unexpected subscription quota shape".to_string())?;
             emit_script_usage(&app_handle, &app_type, &providerId, &result);
-            Ok(result)
+            Ok(Some(result))
         }
-        // 这张卡的额度归它自己的账号 / 客户端登录命令写：脚本路径的结果不存仓库
-        Some(UsageSlot::XaiAccount(_)) | None => {
-            let result = query_usage_by_script(&app_handle, &app_type, &providerId).await?;
-            emit_script_usage(&app_handle, &app_type, &providerId, &result);
-            crate::tray::schedule_tray_refresh(&app_handle);
-            Ok(result)
-        }
+        // 这张卡的额度归它自己的账号 / 客户端登录命令查（界面按来源的展示方式调那些命令，
+        // 不会为它调这里）：脚本路径没有它的键，不绕开刷新入口另查一次
+        Some(UsageSlot::XaiAccount(_)) | None => Err(format!(
+            "Provider {providerId} reports its quota through its account or client-login query, not the usage script"
+        )),
     }
 }
 
@@ -730,7 +755,7 @@ enum UsageSlot {
 fn usage_slot(
     app_type: &AppType,
     provider_id: &str,
-    source: Option<QuotaSource>,
+    source: Option<&QuotaSource>,
 ) -> Option<UsageSlot> {
     let Some(source) = source else {
         return Some(UsageSlot::Script(QuotaSourceKey::provider(
@@ -738,7 +763,7 @@ fn usage_slot(
             provider_id,
         )));
     };
-    match (source.display, source.key?) {
+    match (&source.display, source.key.clone()?) {
         (QuotaDisplay::Copilot { .. } | QuotaDisplay::Script { .. }, key) => {
             Some(UsageSlot::Script(key))
         }
@@ -794,10 +819,14 @@ fn resolve_coding_plan_credentials(
 
 /// 按这张卡存的用量配置查一次（Copilot、Coding Plan、官方余额、官方订阅、自定义脚本）。
 /// 只取数，不写仓库、不发事件：那些由统一刷新入口做。
+///
+/// `source` 是这张卡解析好的额度来源（刷新请求带过来的）：官方模板查哪个账号以它为准，
+/// 这里不再按卡上的绑定另判一次。
 pub(crate) async fn query_usage_by_script(
     app_handle: &tauri::AppHandle,
     app_type: &AppType,
     provider_id: &str,
+    source: Option<&QuotaSource>,
 ) -> Result<crate::provider::UsageResult, QuotaFetchError> {
     let state = app_handle.state::<AppState>();
     let copilot_state = app_handle.state::<CopilotAuthState>();
@@ -806,10 +835,10 @@ pub(crate) async fn query_usage_by_script(
     let providers = state
         .db
         .get_provider_rows(app_type)
-        .map_err(|e| format!("Failed to get providers: {e}"))?;
+        .map_err(|e| QuotaFetchError::config(format!("Failed to get providers: {e}")))?;
     let provider = providers
         .get(provider_id)
-        .map_err(|e| format!("Failed to get providers: {e}"))?;
+        .map_err(|e| QuotaFetchError::config(format!("Failed to get providers: {e}")))?;
     query_usage_for(
         &state,
         &copilot_state,
@@ -817,6 +846,7 @@ pub(crate) async fn query_usage_by_script(
         app_type,
         provider_id,
         provider,
+        source,
     )
     .await
 }
@@ -935,6 +965,7 @@ async fn query_usage_for(
     app_type: &AppType,
     provider_id: &str,
     provider: Option<&Provider>,
+    source: Option<&QuotaSource>,
 ) -> Result<crate::provider::UsageResult, QuotaFetchError> {
     let usage_script = provider
         .and_then(|p| p.meta.as_ref())
@@ -948,11 +979,9 @@ async fn query_usage_for(
     let copilot_proxy =
         *app_type != AppType::Copilot && provider.is_some_and(|p| p.is_github_copilot());
     if template_type == TEMPLATE_TYPE_GITHUB_COPILOT || copilot_proxy {
-        let copilot_account_id = provider
-            .and_then(|p| p.meta.as_ref())
-            .and_then(|m| m.managed_account_id_for(TEMPLATE_TYPE_GITHUB_COPILOT));
-
-        return copilot_account_usage(copilot_state, copilot_account_id.as_deref()).await;
+        // 查哪个 GitHub 账号以来源解析的结果为准；没有就是授权中心的默认账号
+        let account = source.and_then(QuotaSource::script_copilot_account);
+        return copilot_account_usage(copilot_state, account).await;
     }
 
     // ── Coding Plan 专用路径 ──
@@ -1086,22 +1115,15 @@ async fn query_usage_for(
             });
         }
 
-        // xAI OAuth 托管供应商的额度属绑定的 SuperGrok 账号，而非所在 app 的
-        // CLI 凭据（对 codex/claude 而言 CLI 凭据是 ChatGPT/Claude 订阅，跨了
-        // 订阅体系，查出来的数字张冠李戴）。
-        // 绑了授权中心账号的 Grok 官方卡同理：额度就是这个号的。
-        let xai_account = match provider {
-            Some(p) if p.is_xai_oauth() => Some(
-                p.meta
-                    .as_ref()
-                    .and_then(|m| m.managed_account_id_for("xai_oauth")),
-            ),
-            Some(p) if matches!(app_type, AppType::GrokBuild) => {
-                crate::services::provider::grok_direct::bound_account(p).map(Some)
-            }
-            _ => None,
-        };
-        let quota = if let Some(account_id) = xai_account {
+        // xAI OAuth 托管供应商、绑了授权中心账号的 Grok 官方卡：额度属于授权中心的 xAI
+        // 账号，而非所在 app 的 CLI 凭据（对 codex/claude 而言 CLI 凭据是 ChatGPT/Claude
+        // 订阅，跨了订阅体系，查出来的数字张冠李戴）。是不是这种卡、是哪个号都读来源解析
+        // 的结果；能定出账号时这张卡按账号键取数、不到这里，到这里的是授权中心里还定不出
+        // 账号的回退：不指定账号（没有默认账号时结果是「没有凭据」）。
+        let quota = if source.is_some_and(QuotaSource::belongs_to_xai_account) {
+            let account_id = source
+                .and_then(QuotaSource::xai_account)
+                .map(str::to_string);
             crate::commands::xai_oauth::query_xai_oauth_quota_for(xai_state, account_id, false)
                 .await?
         } else if matches!(app_type, AppType::GrokBuild) {
@@ -1305,7 +1327,11 @@ pub async fn delete_universal_provider(
 ) -> Result<bool, String> {
     let target = id.clone();
     let result = universal_mutation(&state, move |state| {
-        ProviderService::delete_universal(state, &target)
+        forgetting_unused_quota(
+            state,
+            &UNIVERSAL_CHILD_APPS,
+            ProviderService::delete_universal(state, &target),
+        )
     })
     .await?;
 
@@ -1322,7 +1348,11 @@ pub async fn sync_universal_provider(
 ) -> Result<bool, String> {
     let target = id.clone();
     let result = universal_mutation(&state, move |state| {
-        ProviderService::sync_universal_to_apps(state, &target)
+        forgetting_unused_quota(
+            state,
+            &UNIVERSAL_CHILD_APPS,
+            ProviderService::sync_universal_to_apps(state, &target),
+        )
     })
     .await?;
 
@@ -1473,6 +1503,133 @@ mod import_claude_desktop_tests {
 }
 
 #[cfg(test)]
+mod forget_unused_quota_tests {
+    use super::{forget_unused_quota, forgetting_unused_quota, UNIVERSAL_CHILD_APPS};
+    use crate::app_config::AppType;
+    use crate::error::AppError;
+    use crate::provider::{Provider, UniversalProvider};
+    use crate::services::quota::QuotaSourceKey;
+    use crate::services::ProviderService;
+    use crate::store::AppState;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn state() -> AppState {
+        AppState::new(Arc::new(crate::database::Database::memory().unwrap()))
+    }
+
+    /// 一张第三方卡，用量脚本开着或关着。
+    fn script_card(id: &str, enabled: bool) -> Provider {
+        serde_json::from_value(json!({
+            "id": id,
+            "name": id,
+            "category": "third_party",
+            "settingsConfig": { "env": { "ANTHROPIC_BASE_URL": "https://relay.example.test" } },
+            "meta": {
+                "usage_script": { "enabled": enabled, "language": "javascript", "code": "" },
+            },
+        }))
+        .expect("provider fixture")
+    }
+
+    fn seed(state: &AppState, key: &QuotaSourceKey) {
+        state.quota_store.seed(
+            key.clone(),
+            crate::provider::UsageResult {
+                failure_kind: None,
+                success: true,
+                data: None,
+                error: None,
+            },
+        );
+    }
+
+    /// 供应商写入之后的清快照：写成了才清，只清传进来的那些应用下已经没有卡指向的键。
+    /// Pi 保存用量配置、从应用里移除供应商、通用供应商的删除与同步都经这一个函数。
+    #[test]
+    fn a_successful_provider_write_drops_snapshots_no_card_points_at() {
+        let state = state();
+        let on = QuotaSourceKey::provider(AppType::Claude, "on");
+        let off = QuotaSourceKey::provider(AppType::Claude, "off");
+        let gone = QuotaSourceKey::provider(AppType::Claude, "gone");
+        let codex = QuotaSourceKey::provider(AppType::Codex, "gone");
+        state
+            .db
+            .save_provider(&AppType::Claude, &script_card("on", true))
+            .unwrap();
+        state
+            .db
+            .save_provider(&AppType::Claude, &script_card("off", false))
+            .unwrap();
+        let seed_all = || {
+            for key in [&on, &off, &gone, &codex] {
+                seed(&state, key);
+            }
+        };
+
+        seed_all();
+        let failed: Result<(), AppError> = Err(AppError::Message("write failed".into()));
+        assert!(forgetting_unused_quota(&state, &[AppType::Claude], failed).is_err());
+        for key in [&on, &off, &gone, &codex] {
+            assert!(state.quota_store.contains(key), "写入没成：不清 {key:?}");
+        }
+
+        let written = forgetting_unused_quota(&state, &[AppType::Claude], Ok::<_, AppError>(7));
+        assert_eq!(written.unwrap(), 7, "写入的结果原样返回");
+        assert!(state.quota_store.contains(&on));
+        assert!(!state.quota_store.contains(&off), "关了用量查询的卡");
+        assert!(!state.quota_store.contains(&gone), "已经删掉的卡");
+        assert!(state.quota_store.contains(&codex), "没传进来的应用不动");
+
+        forget_unused_quota(&state, &AppType::Codex);
+        assert!(!state.quota_store.contains(&codex));
+    }
+
+    /// 删除通用供应商会连带删掉它在 Claude / Codex / Gemini 下生成的子供应商：这些卡的
+    /// 额度快照跟着清，别的卡的不动。
+    #[test]
+    fn deleting_a_universal_provider_drops_its_childrens_snapshots() {
+        let state = state();
+        let universal: UniversalProvider = serde_json::from_value(json!({
+            "id": "u1",
+            "name": "Universal",
+            "providerType": "custom",
+            "apps": { "claude": true, "codex": true, "gemini": false },
+            "baseUrl": "https://relay.example.test",
+            "apiKey": "sk-test",
+        }))
+        .expect("universal provider fixture");
+        state.db.save_universal_provider(&universal).unwrap();
+        for app in [AppType::Claude, AppType::Codex] {
+            let child = script_card(&format!("universal-{}-u1", app.as_str()), true);
+            state.db.save_provider(&app, &child).unwrap();
+        }
+        state
+            .db
+            .save_provider(&AppType::Claude, &script_card("own", true))
+            .unwrap();
+
+        let claude_child = QuotaSourceKey::provider(AppType::Claude, "universal-claude-u1");
+        let codex_child = QuotaSourceKey::provider(AppType::Codex, "universal-codex-u1");
+        let own = QuotaSourceKey::provider(AppType::Claude, "own");
+        for key in [&claude_child, &codex_child, &own] {
+            seed(&state, key);
+        }
+
+        let deleted = forgetting_unused_quota(
+            &state,
+            &UNIVERSAL_CHILD_APPS,
+            ProviderService::delete_universal(&state, "u1"),
+        );
+
+        assert!(deleted.unwrap());
+        assert!(!state.quota_store.contains(&claude_child));
+        assert!(!state.quota_store.contains(&codex_child));
+        assert!(state.quota_store.contains(&own));
+    }
+}
+
+#[cfg(test)]
 mod copilot_usage_failure_tests {
     use super::copilot_usage_failure;
     use crate::proxy::providers::copilot_auth::CopilotAuthError;
@@ -1584,7 +1741,7 @@ mod native_query_credentials_tests {
         let signed_out = QuotaRuntime::default();
         let stored = |app: AppType, provider: &Provider, runtime: &QuotaRuntime| {
             let source = quota::resolve(&app, provider, runtime);
-            usage_slot(&app, &provider.id, source).map(|slot| match slot {
+            usage_slot(&app, &provider.id, source.as_ref()).map(|slot| match slot {
                 UsageSlot::Script(key) => (key, QuotaShape::Script),
                 UsageSlot::XaiAccount(key) => (key, QuotaShape::Subscription),
             })

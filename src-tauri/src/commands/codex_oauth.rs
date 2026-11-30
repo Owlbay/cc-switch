@@ -31,14 +31,14 @@ pub struct CodexOAuthState(pub Arc<CodexOAuthManager>);
 pub async fn get_codex_oauth_quota(
     app: tauri::AppHandle,
     account_id: Option<String>,
-    trigger: Option<QuotaTrigger>,
+    trigger: QuotaTrigger,
     state: State<'_, CodexOAuthState>,
 ) -> Result<SubscriptionQuota, String> {
     let manager = &state.0;
 
     // 解析最终使用的账号 ID：显式 > 默认账号 > 无账号 (not_found)
     let resolved = match account_id {
-        Some(id) => Some(id.trim().to_string()),
+        Some(id) => Some(id),
         None => manager.default_account_id().await,
     };
     let Some(id) = resolved else {

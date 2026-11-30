@@ -78,9 +78,10 @@ impl QuotaFailureKind {
 
 /// 取数以报错告终（没有结果可给）：带着失败类别，仓库按类别记这次失败。
 ///
-/// 类别由报错的地方给出。只有传输层错误（连不上、超时、读响应体中断）是瞬时；没有账号、
-/// 读不到登录归 [`QuotaFailureKind::NoCredentials`]，上游拒了凭据归
-/// [`QuotaFailureKind::LoginExpired`]，其余归 [`QuotaFailureKind::ConfigError`]。
+/// 类别由报错的地方给出，每个报错点都要明说（没有从一句文案自动转过来的路）。只有传输层
+/// 错误（连不上、超时、读响应体中断）是瞬时；没有账号、读不到登录归
+/// [`QuotaFailureKind::NoCredentials`]，上游拒了凭据归 [`QuotaFailureKind::LoginExpired`]，
+/// 其余归 [`QuotaFailureKind::ConfigError`]。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuotaFetchError {
     pub kind: QuotaFailureKind,
@@ -125,14 +126,6 @@ impl QuotaFetchError {
 impl std::fmt::Display for QuotaFetchError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message)
-    }
-}
-
-/// 只有一句文案、没标类别的报错按确定性失败算：宁可立刻透出，也不把配置问题当成网络抖动
-/// 一直重试。传输层错误要在报错处用 [`QuotaFetchError::transient`] 标明。
-impl From<String> for QuotaFetchError {
-    fn from(message: String) -> Self {
-        Self::config(message)
     }
 }
 

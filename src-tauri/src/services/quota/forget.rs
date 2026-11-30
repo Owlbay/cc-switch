@@ -15,11 +15,6 @@ use crate::provider::Provider;
 /// 授权中心的一个账号被删除（或它的登录被移出列表）：清掉它的快照。
 pub fn forget_account(store: &QuotaStore, service: QuotaAccountService, account_id: &str) {
     store.invalidate(&QuotaSourceKey::account(service, account_id));
-    // 键里的账号 id 有的服务会去掉首尾空白再存
-    let trimmed = account_id.trim();
-    if trimmed != account_id {
-        store.invalidate(&QuotaSourceKey::account(service, trimmed));
-    }
 }
 
 /// 一个服务的账号全部登出：清掉这个服务下所有账号的快照。
@@ -34,6 +29,10 @@ pub fn forget_service_accounts(store: &QuotaStore, service: QuotaAccountService)
 /// 上一个号的额度。
 pub fn forget_client_login(store: &QuotaStore, app: &AppType) {
     store.invalidate(&QuotaSourceKey::client_login(app.clone()));
+    // Antigravity 另记着那份额度是替哪个号查的：条目没了，归属也不留
+    if *app == AppType::Agy {
+        super::fetch::forget_agy_client_login_owner();
+    }
 }
 
 /// 一个应用的供应商改过或删过之后：这个应用下已经没有卡指向的快照清掉（关了用量查询、

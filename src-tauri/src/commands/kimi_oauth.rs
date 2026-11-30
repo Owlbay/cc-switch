@@ -69,7 +69,7 @@ pub async fn kimi_oauth_remove(
 pub async fn kimi_oauth_quota(
     app: tauri::AppHandle,
     account_id: String,
-    trigger: Option<QuotaTrigger>,
+    trigger: QuotaTrigger,
 ) -> Result<SubscriptionQuota, String> {
     let key = QuotaSourceKey::account(QuotaAccountService::Kimi, account_id);
     let refreshed = quota::refresh_interactive(&app, key, trigger).await?;

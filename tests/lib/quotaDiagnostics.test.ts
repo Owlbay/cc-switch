@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { QuotaEntrySummary } from "@/lib/api/subscription";
+import type {
+  QuotaEntrySummary,
+  QuotaSourceSummary,
+} from "@/lib/api/subscription";
 import { formatQuotaDiagnostics, maskQuotaId } from "@/lib/quotaDiagnostics";
 
 describe("quota diagnostics", () => {
@@ -58,6 +61,7 @@ describe("quota diagnostics", () => {
         lastSuccessAt: null,
         lastAttemptAt: Date.UTC(2026, 10, 30, 8, 0, 0),
         failure: "transient",
+        shown: false,
       },
       {
         key: {
@@ -70,6 +74,7 @@ describe("quota diagnostics", () => {
         lastSuccessAt: Date.UTC(2026, 10, 30, 7, 0, 0),
         lastAttemptAt: Date.UTC(2026, 10, 30, 7, 0, 0),
         failure: null,
+        shown: true,
       },
       {
         key: { kind: "clientLogin", app: "gemini" },
@@ -78,25 +83,76 @@ describe("quota diagnostics", () => {
         lastSuccessAt: 0,
         lastAttemptAt: 0,
         failure: null,
+        shown: true,
+      },
+    ];
+    const sources: QuotaSourceSummary[] = [
+      {
+        app: "claude",
+        providerId: "relay-provider-0001",
+        key: {
+          kind: "provider",
+          app: "claude",
+          providerId: "relay-provider-0001",
+        },
+        displayKind: "script",
+        officialApi: false,
+      },
+      {
+        app: "codex",
+        providerId: "codex-official-card",
+        key: {
+          kind: "account",
+          service: "codex",
+          accountId: "alice@example.com",
+        },
+        displayKind: "codexAccount",
+        officialApi: true,
+      },
+      // 额度属于授权中心的账号、但还定不出是哪个号
+      {
+        app: "workbuddy",
+        providerId: "wb",
+        key: null,
+        displayKind: "workbuddy",
+        officialApi: true,
       },
     ];
 
-    const text = formatQuotaDiagnostics(entries, Date.UTC(2026, 10, 30, 9));
+    const text = formatQuotaDiagnostics(
+      { manualOnly: true, entries, sources },
+      Date.UTC(2026, 10, 30, 9),
+    );
     expect(text.split("\n")).toEqual([
       "CC Switch quota snapshots: 3 @ 2026-11-30T09:00:00.000Z",
-      "account service=codex id=a***@***.com | shape=subscription | ok | lastSuccess=2026-11-30T07:00:00.000Z | lastAttempt=2026-11-30T07:00:00.000Z | failure=-",
-      "clientLogin app=gemini | shape=subscription | ok | lastSuccess=1970-01-01T00:00:00.000Z | lastAttempt=1970-01-01T00:00:00.000Z | failure=-",
-      "provider app=claude id=rela…0001 | shape=script | failed | lastSuccess=- | lastAttempt=2026-11-30T08:00:00.000Z | failure=transient",
+      "manual-only: on",
+      "account service=codex id=a***@***.com | shape=subscription | ok | shown=yes | lastSuccess=2026-11-30T07:00:00.000Z | lastAttempt=2026-11-30T07:00:00.000Z | failure=-",
+      "clientLogin app=gemini | shape=subscription | ok | shown=yes | lastSuccess=1970-01-01T00:00:00.000Z | lastAttempt=1970-01-01T00:00:00.000Z | failure=-",
+      "provider app=claude id=rela…0001 | shape=script | failed | shown=no | lastSuccess=- | lastAttempt=2026-11-30T08:00:00.000Z | failure=transient",
+      "quota sources: 3",
+      "card app=claude id=rela…0001 | display=script | official=no | key=provider app=claude id=rela…0001",
+      "card app=codex id=code…card | display=codexAccount | official=yes | key=account service=codex id=a***@***.com",
+      "card app=workbuddy id=… | display=workbuddy | official=yes | key=-",
     ]);
     // 账号、供应商的完整 id 不出现在复制出去的文字里
     expect(text).not.toContain("alice");
     expect(text).not.toContain("example");
     expect(text).not.toContain("relay-provider-0001");
+    expect(text).not.toContain("codex-official-card");
   });
 
   it("still says so when the store is empty", () => {
-    expect(formatQuotaDiagnostics([], 0)).toBe(
-      "CC Switch quota snapshots: 0 @ 1970-01-01T00:00:00.000Z",
+    expect(
+      formatQuotaDiagnostics(
+        { manualOnly: false, entries: [], sources: [] },
+        0,
+      ),
+    ).toBe(
+      [
+        "CC Switch quota snapshots: 0 @ 1970-01-01T00:00:00.000Z",
+        "manual-only: off",
+        "quota sources: 0",
+      ].join("\n"),
     );
   });
 });

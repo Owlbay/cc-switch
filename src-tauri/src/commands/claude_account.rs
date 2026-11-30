@@ -27,9 +27,9 @@ pub async fn claude_account_submit_paste(
 pub async fn get_claude_account_quota(
     app: tauri::AppHandle,
     account_id: String,
-    trigger: Option<QuotaTrigger>,
+    trigger: QuotaTrigger,
 ) -> Result<crate::services::subscription::ClaudeAccountQuota, String> {
-    let key = QuotaSourceKey::account(QuotaAccountService::Claude, account_id.trim());
+    let key = QuotaSourceKey::account(QuotaAccountService::Claude, account_id);
     let refreshed = quota::refresh_interactive(&app, key, trigger).await?;
     Ok(crate::services::subscription::ClaudeAccountQuota {
         plan: refreshed.claude_plan,

@@ -211,7 +211,7 @@ pub(crate) async fn get_agy_subscription_quota() -> Result<SubscriptionQuota, Qu
     }
     let Some(bin) = tokio::task::spawn_blocking(crate::agy_config::real_agy_bin)
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| QuotaFetchError::config(e.to_string()))?
     else {
         log::debug!("[AgyQuota] 未找到 agy 可执行文件，跳过额度查询");
         return Ok(SubscriptionQuota::not_found(TOOL));

@@ -9,7 +9,10 @@ import { useSettingsQuery } from "./queries";
 
 /**
  * 官方账号额度的刷新策略在前端只有这一个入口：
- * - 额度 hook 都经 {@link useQuotaQuery} 发请求，它按「只手动查询额度」决定要不要自己发；
+ * - 官方账号额度的 hook 都经 {@link useQuotaQuery} 发请求，它按「只手动查询额度」决定要不要
+ *   自己发；
+ * - 供应商卡片的脚本额度经 {@link useBackendGatedQuotaQuery}：第三方余额 / 脚本不受这个开关
+ *   约束，卡上存的是不是官方模板只有后端知道，拦不拦交给后端；
  * - 每次请求带上是谁发起的（{@link QuotaTrigger}），多久之内不重查、要不要绕过缓存由后端的
  *   统一刷新入口决定，前端不放复用窗口。
  */
@@ -116,4 +119,22 @@ export function useQuotaQuery<TData>(
     refetch,
     manualIdle: policy.manualOnly && query.data === undefined,
   };
+}
+
+/**
+ * 拦不拦交给后端的额度查询：供应商卡片按用量配置查的脚本额度。第三方余额 / 套餐 / 自定义
+ * 脚本不受「只手动查询额度」约束，所以前端照常自己发请求（挂载、定时），只带上是谁发起的；
+ * 这张卡的查询打的是官方账号接口时，后端不替 `auto` 的请求取数。`refetch()` 是用户点的刷新。
+ */
+export function useBackendGatedQuotaQuery<TData>(
+  options: QuotaQueryOptions<TData>,
+): UseQueryResult<TData, Error> {
+  const { queryFn, ...rest } = options;
+  const query = useQuery<TData, Error, TData, QueryKey>({
+    ...rest,
+    queryFn: () => queryFn(triggerFor(rest.queryKey)),
+  });
+  const refetch: typeof query.refetch = (refetchOptions) =>
+    refreshQuotaManually([rest.queryKey], () => query.refetch(refetchOptions));
+  return { ...query, refetch };
 }

@@ -1109,7 +1109,11 @@ async fn fetch_command_code_json(
     params: &[(&str, &str)],
     api_key: &str,
 ) -> Result<CommandCodeFetch, String> {
-    let url = command_code_url(base_url, path, params)?;
+    // 地址拼不出来是配置问题，不是网络抖动：按确定性失败给出，不走 `Err`（那是瞬时）
+    let url = match command_code_url(base_url, path, params) {
+        Ok(url) => url,
+        Err(message) => return Ok(CommandCodeFetch::Error(message.into())),
+    };
     let response = client
         .get(url)
         .header("Authorization", format!("Bearer {api_key}"))
@@ -3372,6 +3376,7 @@ mod tests {
     // 三个服务的语义回归锚。
 
     use super::{get_coding_plan_quota, query_zenmux};
+    use crate::services::quota::QuotaFailureKind;
     use std::io::{Read, Write};
 
     /// 测试进程内可能有其他用例临时 set_var HTTP_PROXY（http_client 的
@@ -3508,13 +3513,27 @@ mod tests {
 
         let quota = query_zenmux(&base_url, "k")
             .await
-            .expect("非 2xx 保持 Ok(success:false)，状态码留在文案里交前端分类");
+            .expect("非 2xx 保持 Ok(success:false)，带着失败类别");
         assert!(!quota.success);
-        // 前端 isTransientUsageError 靠 /http\s+(\d{3})/ 提取状态码把 429 归瞬时，
-        // 文案格式是跨层契约，勿改。
-        let err = quota.error.expect("应有错误文案");
-        assert!(err.contains("HTTP 429"), "err={err}");
+        // 429 是瞬时：类别由这里给出，界面和托盘只读类别，不看文案
+        assert_eq!(quota.failure_kind, Some(QuotaFailureKind::Transient));
         handle.join().expect("server thread");
+    }
+
+    /// Command Code 的地址拼不出来是配置错误：以确定性失败的结果给出，不以 `Err` 冒充
+    /// 网络抖动（那样旧额度会继续显示、还会一直重试）。
+    #[tokio::test]
+    async fn command_code_invalid_endpoint_is_a_config_failure_not_a_transport_error() {
+        let quota = query_command_code_at("not a url", "k")
+            .await
+            .expect("invalid endpoint is reported as a failed result");
+        assert!(!quota.success);
+        assert_eq!(
+            crate::services::quota::classify(&quota.clone().into()),
+            Some(QuotaFailureKind::ConfigError)
+        );
+        let err = quota.error.expect("应有错误文案");
+        assert!(err.contains("Invalid Command Code endpoint"), "err={err}");
     }
 
     #[tokio::test]

@@ -273,6 +273,9 @@ pub struct QuotaEntrySummary {
     pub last_success_at: Option<i64>,
     pub last_attempt_at: i64,
     pub failure: Option<QuotaFailureKind>,
+    /// 这个条目现在还拿不拿来展示（见 [`QuotaEntry::shown`]）：瞬时失败后上一次成功的结果
+    /// 过了展示窗口、或从没成功过时为否，界面和托盘按失败显示
+    pub shown: bool,
 }
 
 /// 瞬时失败的结果来了，条目里原有的原始结果留不留：上一次成功的数据留着继续显示；
@@ -450,6 +453,10 @@ impl QuotaStore {
 
     /// 诊断用：列出每个键的形状、时间戳和成败，最近写入的在前。
     pub fn snapshot(&self) -> Vec<QuotaEntrySummary> {
+        self.snapshot_at(now_millis())
+    }
+
+    fn snapshot_at(&self, now: i64) -> Vec<QuotaEntrySummary> {
         let Ok(entries) = self.entries.read() else {
             return Vec::new();
         };
@@ -462,6 +469,7 @@ impl QuotaStore {
                 last_success_at: entry.last_success_at,
                 last_attempt_at: entry.last_attempt_at,
                 failure: entry.failure,
+                shown: entry.shown_at(now).is_some(),
             })
             .collect();
         summaries.sort_by_key(|summary| std::cmp::Reverse(summary.last_attempt_at));
@@ -894,6 +902,7 @@ mod tests {
                     last_success_at: Some(20),
                     last_attempt_at: 20,
                     failure: None,
+                    shown: true,
                 },
                 QuotaEntrySummary {
                     key: failed,
@@ -902,11 +911,28 @@ mod tests {
                     last_success_at: None,
                     last_attempt_at: 10,
                     failure: Some(QuotaFailureKind::ConfigError),
+                    shown: true,
                 },
             ]
         );
         let json = serde_json::to_string(&snapshot).expect("serialize snapshot");
         assert!(!json.contains("boom") && !json.contains("secret hint"));
         assert!(json.contains("\"lastAttemptAt\":10") && json.contains("\"kind\":\"provider\""));
+    }
+
+    /// 摘要里的「还在不在展示」：瞬时失败后，上一次成功的结果过了展示窗口就不再展示。
+    #[test]
+    fn snapshot_says_whether_each_entry_is_still_shown() {
+        let store = QuotaStore::new();
+        let key = QuotaSourceKey::provider(AppType::Codex, "pid");
+        store.put_at(key.clone(), fake_result().into(), 0);
+        store.put_error_at(key.clone(), &QuotaFetchError::transient("timed out"), 1_000);
+
+        let shown = |now| store.snapshot_at(now)[0].shown;
+        assert!(shown(KEEP_LAST_GOOD_MS - 1));
+        assert!(!shown(KEEP_LAST_GOOD_MS));
+        let summary = &store.snapshot_at(KEEP_LAST_GOOD_MS)[0];
+        assert!(summary.success, "仓库里留着的还是那份成功数据");
+        assert_eq!(summary.failure, Some(QuotaFailureKind::Transient));
     }
 }

@@ -26,20 +26,37 @@ describe("CopyQuotaDiagnosticsButton", () => {
   it("copies the backend's snapshot list with ids masked, then says so", async () => {
     server.use(
       http.post("http://tauri.local/quota_store_snapshot", () =>
-        HttpResponse.json([
-          {
-            key: {
-              kind: "account",
-              service: "claude",
-              accountId: "work-account:org-12345",
+        HttpResponse.json({
+          manualOnly: true,
+          entries: [
+            {
+              key: {
+                kind: "account",
+                service: "claude",
+                accountId: "work-account:org-12345",
+              },
+              shape: "subscription",
+              success: false,
+              lastSuccessAt: null,
+              lastAttemptAt: 1,
+              failure: "loginExpired",
+              shown: true,
             },
-            shape: "subscription",
-            success: false,
-            lastSuccessAt: null,
-            lastAttemptAt: 1,
-            failure: "loginExpired",
-          },
-        ]),
+          ],
+          sources: [
+            {
+              app: "claude",
+              providerId: "claude-official-card",
+              key: {
+                kind: "account",
+                service: "claude",
+                accountId: "work-account:org-12345",
+              },
+              displayKind: "claudeAccount",
+              officialApi: true,
+            },
+          ],
+        }),
       ),
     );
     render(<CopyQuotaDiagnosticsButton />);
@@ -50,7 +67,12 @@ describe("CopyQuotaDiagnosticsButton", () => {
     const copied = mocks.copyText.mock.calls[0][0] as string;
     expect(copied).toContain("account service=claude id=work…2345");
     expect(copied).toContain("failure=loginExpired");
+    expect(copied).toContain("manual-only: on");
+    expect(copied).toContain(
+      "card app=claude id=clau…card | display=claudeAccount | official=yes",
+    );
     expect(copied).not.toContain("work-account:org-12345");
+    expect(copied).not.toContain("claude-official-card");
     expect(mocks.toastSuccess).toHaveBeenCalledWith(
       "settings.advanced.logConfig.quotaDiagnosticsCopied",
     );
@@ -59,7 +81,7 @@ describe("CopyQuotaDiagnosticsButton", () => {
   it("reports a failed copy instead of claiming success", async () => {
     server.use(
       http.post("http://tauri.local/quota_store_snapshot", () =>
-        HttpResponse.json([]),
+        HttpResponse.json({ manualOnly: false, entries: [], sources: [] }),
       ),
     );
     mocks.copyText.mockRejectedValue(new Error("clipboard busy"));

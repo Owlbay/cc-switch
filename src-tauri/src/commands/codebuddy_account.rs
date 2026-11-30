@@ -154,7 +154,7 @@ pub async fn codebuddy_account_quota(
     app: tauri::AppHandle,
     account_id: String,
     lang: Option<String>,
-    trigger: Option<QuotaTrigger>,
+    trigger: QuotaTrigger,
     app_state: tauri::State<'_, AppState>,
 ) -> Result<CodebuddyQuota, String> {
     let key = QuotaSourceKey::account(QuotaAccountService::Codebuddy, account_id);
@@ -165,7 +165,6 @@ pub async fn codebuddy_account_quota(
     );
     let request = QuotaRequest::new(key).lang(lang);
     let refreshed = if other_lang {
-        let trigger = trigger.unwrap_or(QuotaTrigger::Manual);
         quota::refresh(&app, request, std::time::Duration::ZERO, trigger).await?
     } else {
         quota::refresh_interactive(&app, request, trigger).await?

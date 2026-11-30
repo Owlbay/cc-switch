@@ -118,6 +118,40 @@ pub struct QuotaSource {
     /// 卡上的用量模板经脚本查询路径打的是哪个官方账号接口；不是这两种模板时为 `None`
     #[serde(skip)]
     official_template: Option<OfficialTemplate>,
+    /// 卡上绑定的 GitHub 账号（原样）：脚本查询路径替 Copilot 模板取数时用，没绑为 `None`
+    #[serde(skip)]
+    copilot_binding: Option<String>,
+}
+
+/// 诊断用：一张卡解析到的额度来源，只有分类信息——键（界面打码后才展示）、展示方式的种类、
+/// 查的是不是官方账号接口。不带展示方式里的账号 id、间隔等。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaSourceSummary {
+    pub app: String,
+    pub provider_id: String,
+    /// 额度属于授权中心的账号、但还定不出是哪个号时为 `None`
+    pub key: Option<QuotaSourceKey>,
+    pub display_kind: String,
+    pub official_api: bool,
+}
+
+impl QuotaSource {
+    /// 这份来源的诊断摘要。
+    pub fn summary(&self, app: &AppType, provider_id: &str) -> QuotaSourceSummary {
+        // 展示方式的种类就是它序列化后的 `kind`，和界面登记表用的是同一个名字
+        let display_kind = serde_json::to_value(&self.display)
+            .ok()
+            .and_then(|display| display.get("kind")?.as_str().map(str::to_string))
+            .unwrap_or_default();
+        QuotaSourceSummary {
+            app: app.as_str().to_string(),
+            provider_id: provider_id.to_string(),
+            key: self.key.clone(),
+            display_kind,
+            official_api: self.queries_official_api(),
+        }
+    }
 }
 
 /// 用量模板里经脚本查询路径、实际查官方账号接口的两种。
@@ -143,10 +177,33 @@ impl QuotaSource {
         self.official_template == Some(OfficialTemplate::Subscription)
     }
 
-    /// 刷新这个来源用的请求（带着查的是不是官方接口）；仓库里没有键的来源为 `None`。
+    /// 刷新这个来源用的请求（带着查的是不是官方接口、这份来源本身）；仓库里没有键的来源
+    /// 为 `None`。
     pub fn request(&self) -> Option<QuotaRequest> {
         let key = self.key.clone()?;
-        Some(QuotaRequest::new(key).official_api(self.queries_official_api()))
+        Some(QuotaRequest::new(key).resolved(self))
+    }
+
+    /// 脚本查询路径替这张卡查 Copilot 额度时指定哪个 GitHub 账号：卡上绑定的那个；`None`
+    /// 是授权中心的默认账号。（能定出账号的 Copilot 卡按账号键取数，不经脚本查询路径。）
+    pub fn script_copilot_account(&self) -> Option<&str> {
+        self.copilot_binding.as_deref()
+    }
+
+    /// 这张卡的额度属于授权中心的 xAI 账号（xAI OAuth 卡、绑了账号的 Grok 官方卡）。
+    pub fn belongs_to_xai_account(&self) -> bool {
+        matches!(self.display, QuotaDisplay::XaiAccount { .. })
+    }
+
+    /// 解析出的 xAI 账号；授权中心里定不出是哪个号时为 `None`。
+    pub fn xai_account(&self) -> Option<&str> {
+        match &self.key {
+            Some(QuotaSourceKey::Account {
+                service: QuotaAccountService::Xai,
+                account_id,
+            }) => Some(account_id),
+            _ => None,
+        }
     }
 
     /// 托盘面板替不在用的卡补查额度的间隔（分钟）：只有经脚本查询取数的来源才补查，
@@ -277,6 +334,15 @@ pub fn resolve(app: &AppType, provider: &Provider, runtime: &QuotaRuntime) -> Op
         None
     };
 
+    let copilot_binding = copilot_usage
+        .then(|| {
+            provider
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.managed_account_id_for(TEMPLATE_GITHUB_COPILOT))
+        })
+        .flatten();
+
     let source = |key: Option<QuotaSourceKey>, display, auto_query_minutes| {
         Some(QuotaSource {
             key,
@@ -284,6 +350,7 @@ pub fn resolve(app: &AppType, provider: &Provider, runtime: &QuotaRuntime) -> Op
             auto_query_minutes,
             configured_minutes,
             official_template,
+            copilot_binding: copilot_binding.clone(),
         })
     };
     let account_key = |service, account_id: Option<String>| {

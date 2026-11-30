@@ -249,8 +249,9 @@ pub(super) async fn access_token(
     provider: &Value,
     device_id: &str,
 ) -> Result<Access, QuotaFetchError> {
-    let path = credential_path(home, &provider["oauth"])?;
-    let credential = match read_credential(&path)? {
+    let path = credential_path(home, &provider["oauth"]).map_err(QuotaFetchError::config)?;
+    // 登录文件读不了、读不懂：读不到凭据
+    let credential = match read_credential(&path).map_err(QuotaFetchError::no_credentials)? {
         Credential::Missing | Credential::Revoked => return Ok(Access::NeedsReauth),
         Credential::Valid(credential) => credential,
     };
@@ -267,8 +268,11 @@ pub(super) async fn access_token(
         });
     }
     let name = slot_name(&path);
-    let _lock = lock::acquire(home, &name).await?;
-    let current = match read_credential(&path)? {
+    // 等不到 Kimi 的凭据锁（别的进程正拿着刷新）：过一会儿再试就好
+    let _lock = lock::acquire(home, &name)
+        .await
+        .map_err(QuotaFetchError::transient)?;
+    let current = match read_credential(&path).map_err(QuotaFetchError::no_credentials)? {
         Credential::Missing | Credential::Revoked => return Ok(Access::NeedsReauth),
         Credential::Valid(credential) => credential,
     };
@@ -308,22 +312,24 @@ pub(super) async fn access_token(
         })?;
     let (status, payload) = response_json(response).await?;
     if status == 200 {
-        let refreshed = parse_credential(&payload)?;
-        write_credential(&path, &refreshed)?;
+        let refreshed = parse_credential(&payload).map_err(QuotaFetchError::config)?;
+        write_credential(&path, &refreshed).map_err(QuotaFetchError::config)?;
         return Ok(Access::Token(
             refreshed["access_token"].as_str().unwrap().into(),
         ));
     }
     if matches!(status, 401 | 403) || payload["error"] == "invalid_grant" {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        if let Credential::Valid(recovered) = read_credential(&path)? {
+        if let Credential::Valid(recovered) =
+            read_credential(&path).map_err(QuotaFetchError::no_credentials)?
+        {
             if recovered["refresh_token"].as_str() != Some(refresh_token.as_str()) {
                 return Ok(Access::Token(
                     recovered["access_token"].as_str().unwrap_or("").into(),
                 ));
             }
         }
-        write_credential(&path, &tombstone(&current))?;
+        write_credential(&path, &tombstone(&current)).map_err(QuotaFetchError::config)?;
         return Ok(Access::NeedsReauth);
     }
     Err(QuotaFetchError::new(
@@ -409,7 +415,7 @@ pub(super) async fn quota(
     account_id: &str,
     device_id: &str,
 ) -> Result<SubscriptionQuota, QuotaFetchError> {
-    let config = read_config(home)?;
+    let config = read_config(home).map_err(QuotaFetchError::config)?;
     // A card synced from another device has no node or no login here: show
     // nothing instead of an error.
     let not_here = || SubscriptionQuota {
@@ -421,8 +427,9 @@ pub(super) async fn quota(
         return Ok(not_here());
     };
     // 登录文件读不了、读不懂：读不到凭据
-    let credential = read_credential(&credential_path(home, &provider["oauth"])?)
-        .map_err(QuotaFetchError::no_credentials)?;
+    let credential_file =
+        credential_path(home, &provider["oauth"]).map_err(QuotaFetchError::config)?;
+    let credential = read_credential(&credential_file).map_err(QuotaFetchError::no_credentials)?;
     if matches!(credential, Credential::Missing) {
         return Ok(not_here());
     }
@@ -440,9 +447,7 @@ pub(super) async fn quota(
         Access::NeedsReauth => return Ok(quota_status(CredentialStatus::Expired, "Sign in again")),
     };
     // A refresh may have rotated the token; label the account with it too.
-    if let Ok(Credential::Valid(credential)) =
-        read_credential(&credential_path(home, &provider["oauth"])?)
-    {
+    if let Ok(Credential::Valid(credential)) = read_credential(&credential_file) {
         let marker = token_marker(&credential);
         if Store::load(store)
             .accounts

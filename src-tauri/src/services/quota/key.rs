@@ -20,6 +20,21 @@ pub enum QuotaAccountService {
     Workbuddy,
 }
 
+#[cfg(test)]
+impl QuotaAccountService {
+    /// 全部成员（测试里遍历用）。加了成员没加进来时 `tests::all_lists_every_service` 失败。
+    pub(crate) const ALL: [Self; 8] = [
+        Self::Codex,
+        Self::Claude,
+        Self::Xai,
+        Self::Agy,
+        Self::Copilot,
+        Self::Kimi,
+        Self::Codebuddy,
+        Self::Workbuddy,
+    ];
+}
+
 /// 额度来源键。同一个账号只对应一个键；绑了账号的卡读不到自己的键时不回退到别的键（#7267）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(
@@ -51,10 +66,12 @@ impl QuotaSourceKey {
         Self::ClientLogin { app }
     }
 
-    pub fn account(service: QuotaAccountService, account_id: impl Into<String>) -> Self {
+    /// 账号键里的账号 id 一律去掉首尾空白：卡上的绑定、命令参数、授权中心的账号表哪边多带了
+    /// 空白，读和写落在同一个键上。调用方不用各自去。
+    pub fn account(service: QuotaAccountService, account_id: impl AsRef<str>) -> Self {
         Self::Account {
             service,
-            account_id: account_id.into(),
+            account_id: account_id.as_ref().trim().to_string(),
         }
     }
 
@@ -129,5 +146,43 @@ mod tests {
             let back: QuotaSourceKey = serde_json::from_value(value).expect("deserialize key");
             assert_eq!(back, key);
         }
+    }
+
+    #[test]
+    fn all_lists_every_service() {
+        // 这里不写 `_ =>`：加了成员编译不过，补上序号后下面的断言要求它也在 `ALL` 里
+        let position = |service: QuotaAccountService| match service {
+            QuotaAccountService::Codex => 0,
+            QuotaAccountService::Claude => 1,
+            QuotaAccountService::Xai => 2,
+            QuotaAccountService::Agy => 3,
+            QuotaAccountService::Copilot => 4,
+            QuotaAccountService::Kimi => 5,
+            QuotaAccountService::Codebuddy => 6,
+            QuotaAccountService::Workbuddy => 7,
+        };
+        let mut seen = [false; 8];
+        for service in QuotaAccountService::ALL {
+            seen[position(service)] = true;
+        }
+        assert!(seen.iter().all(|seen| *seen), "ALL is missing a service");
+    }
+
+    /// 账号 id 带不带首尾空白都是同一个键：写的一方和读的一方不用各自去空白。
+    #[test]
+    fn account_keys_ignore_surrounding_whitespace() {
+        let plain = QuotaSourceKey::account(QuotaAccountService::Claude, "work:org");
+        for spelled in [" work:org", "work:org ", "\twork:org\n"] {
+            assert_eq!(
+                QuotaSourceKey::account(QuotaAccountService::Claude, spelled),
+                plain,
+                "{spelled:?}"
+            );
+        }
+        // 中间的空白是 id 的一部分
+        assert_ne!(
+            QuotaSourceKey::account(QuotaAccountService::Claude, "work: org"),
+            plain
+        );
     }
 }

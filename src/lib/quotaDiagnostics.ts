@@ -1,4 +1,4 @@
-import type { QuotaEntrySummary, QuotaSourceKey } from "@/lib/api/subscription";
+import type { QuotaDiagnostics, QuotaSourceKey } from "@/lib/api/subscription";
 
 /**
  * 账号 id、供应商 id 打码：
@@ -34,25 +34,46 @@ const timestamp = (ms: number | null) =>
   ms === null ? "-" : new Date(ms).toISOString();
 
 /**
- * 后端额度仓库的快照清单 → 可以贴进 issue 的几行文字：每个键的种类、形状、成功与否、
- * 时间戳、失败类别。不含额度数值，账号和供应商 id 打码。
+ * 后端的额度诊断信息 → 可以贴进 issue 的几行文字：
+ * - 「只手动查询额度」开没开；
+ * - 仓库里每个键的种类、形状、成功与否、现在还展不展示、时间戳、失败类别；
+ * - 界面上显示着的各应用下，每张查额度的卡解析到的来源（键、展示种类、是不是官方接口；
+ *   定不出账号的写 `key=-`）。
+ *
+ * 不含额度数值，账号和供应商 id 打码。
  */
 export function formatQuotaDiagnostics(
-  entries: QuotaEntrySummary[],
+  diagnostics: QuotaDiagnostics,
   now = Date.now(),
 ): string {
-  const lines = entries
+  const { manualOnly, entries, sources } = diagnostics;
+  const snapshots = entries
     .map(
       (entry) =>
         `${describeKey(entry.key)} | shape=${entry.shape} | ${
           entry.success ? "ok" : "failed"
-        } | lastSuccess=${timestamp(entry.lastSuccessAt)} | lastAttempt=${timestamp(
-          entry.lastAttemptAt,
-        )} | failure=${entry.failure ?? "-"}`,
+        } | shown=${entry.shown ? "yes" : "no"} | lastSuccess=${timestamp(
+          entry.lastSuccessAt,
+        )} | lastAttempt=${timestamp(entry.lastAttemptAt)} | failure=${
+          entry.failure ?? "-"
+        }`,
+    )
+    .sort();
+  const cards = sources
+    .map(
+      (source) =>
+        `card app=${source.app} id=${maskQuotaId(source.providerId)} | display=${
+          source.displayKind
+        } | official=${source.officialApi ? "yes" : "no"} | key=${
+          source.key ? describeKey(source.key) : "-"
+        }`,
     )
     .sort();
   return [
     `CC Switch quota snapshots: ${entries.length} @ ${timestamp(now)}`,
-    ...lines,
+    `manual-only: ${manualOnly ? "on" : "off"}`,
+    ...snapshots,
+    `quota sources: ${sources.length}`,
+    ...cards,
   ].join("\n");
 }

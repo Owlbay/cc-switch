@@ -58,7 +58,7 @@ fn account_key(account_id: &str) -> QuotaSourceKey {
 pub async fn agy_account_quota(
     app: tauri::AppHandle,
     account_id: String,
-    trigger: Option<QuotaTrigger>,
+    trigger: QuotaTrigger,
 ) -> Result<SubscriptionQuota, String> {
     let refreshed = quota::refresh_interactive(&app, account_key(&account_id), trigger).await?;
     Ok(refreshed
@@ -116,17 +116,14 @@ fn snapshot_only(gateway_in_use: bool, requested: Option<&str>, current: Option<
     gateway_in_use || requested.is_some_and(|requested| current != Some(requested))
 }
 
-/// 这次查询会不会真的起 agy（起 agy 的查询要排队，只给快照的不用）。
-pub(crate) async fn agy_queries_live(
-    manager: &AgyAccountManager,
-    account_id: Option<&str>,
-) -> bool {
+/// 这次查询会不会真的起 agy（起 agy 的查询要排队，只给快照的不用）。`current` 是刷新
+/// 入口这一次读到的 agy 当前登录。
+pub(crate) async fn agy_queries_live(account_id: Option<&str>, current: Option<&str>) -> bool {
     if !crate::services::agy_account::keychain::supported() {
         return true;
     }
-    let current = manager.current_account_id().await;
     let gateway = crate::services::subscription_agy::gateway_in_use().await;
-    !snapshot_only(gateway, account_id, current.as_deref())
+    !snapshot_only(gateway, account_id, current)
 }
 
 /// 一次 Antigravity 额度查询的结果。
@@ -150,10 +147,12 @@ async fn last_known(manager: &AgyAccountManager, account_id: Option<&str>) -> Su
 /// Antigravity 官方登录的额度，只问 agy 自己的 `/usage`（不用 agy 的身份发请求）。
 /// 不指定账号就是 agy 现在登着的号；指定的号不是 agy 当前登录、或者网关在用时，返回它最后
 /// 一次查到的。查成功的结果按账号记进账号表。多久之内不重查由统一刷新入口决定，这里每次
-/// 都真的查。
+/// 都真的查。`current` 是刷新入口这一次读到的 agy 当前登录（钥匙串不在这里再读一遍；
+/// 查完之后那一次是为了发现查询期间换了号，必须重读）。
 pub(crate) async fn fetch_agy_quota(
     manager: &AgyAccountManager,
     account_id: Option<&str>,
+    current: Option<&str>,
 ) -> Result<AgyFetched, QuotaFetchError> {
     let live = crate::services::subscription_agy::get_agy_subscription_quota;
     if !crate::services::agy_account::keychain::supported() {
@@ -162,18 +161,17 @@ pub(crate) async fn fetch_agy_quota(
             live_account: None,
         });
     }
-    let current = manager.current_account_id().await;
     let gateway = crate::services::subscription_agy::gateway_in_use().await;
-    if snapshot_only(gateway, account_id, current.as_deref()) {
+    if snapshot_only(gateway, account_id, current) {
         return Ok(AgyFetched {
-            quota: last_known(manager, account_id.or(current.as_deref())).await,
+            quota: last_known(manager, account_id.or(current)).await,
             live_account: None,
         });
     }
 
     let quota = live().await?;
     // 查询要七八秒：期间在别处换了号，这份结果就不知道是谁的，不记到任何账号上
-    if manager.current_account_id().await != current {
+    if manager.current_account_id().await.as_deref() != current {
         return Ok(AgyFetched {
             // 指定了账号：这份实时结果不能归到它头上，改回它已保存的上次快照
             quota: match account_id {
@@ -184,13 +182,13 @@ pub(crate) async fn fetch_agy_quota(
         });
     }
     if quota.success {
-        if let Some(account_id) = current.as_deref() {
+        if let Some(account_id) = current {
             manager.record_quota(account_id, &quota).await;
         }
     }
     Ok(AgyFetched {
         quota,
-        live_account: current,
+        live_account: current.map(str::to_string),
     })
 }
 

@@ -76,68 +76,175 @@ function calleeName(call: ts.CallExpression): string | undefined {
   return undefined;
 }
 
-const takesTrigger = (fn: ts.SignatureDeclaration) =>
+/**
+ * 谁给这条额度命令把「只手动查询额度」的关：
+ * - `both`：官方账号额度。前端经 `useQuotaQuery`（开关开着就不自己发），后端的统一刷新入口
+ *   再按 `trigger` 把一道；
+ * - `backend`：供应商卡片按用量配置查的脚本额度。第三方余额 / 脚本不受这个开关约束，卡上存
+ *   的是不是官方模板只有后端知道，所以前端照常发、带上 `trigger`，拦不拦由后端决定；
+ * - `frontend`：不经后端的刷新入口、没有 `trigger`（Copilot 的两个用量接口），只靠前端。
+ */
+type QuotaGate = "both" | "backend" | "frontend";
+
+/** 取额度的 Tauri 命令。和后端 `quota::tests` 里的名单对应；新加额度命令要在这里登记。 */
+const QUOTA_FETCH_COMMANDS: Record<string, QuotaGate> = {
+  get_subscription_quota: "both",
+  get_codex_oauth_quota: "both",
+  get_xai_oauth_quota: "both",
+  get_claude_account_quota: "both",
+  agy_account_quota: "both",
+  kimi_oauth_quota: "both",
+  codebuddy_account_quota: "both",
+  workbuddy_account_quota: "both",
+  queryProviderUsage: "backend",
+  copilot_get_usage: "frontend",
+  copilot_get_usage_for_account: "frontend",
+};
+
+/** 名字里带 quota / usage / balance，但不是「取某张卡、某个账号的额度」的命令，各有原因。 */
+const NOT_QUOTA_FETCH: Record<string, string> = {
+  agy_account_last_quota: "只读后端存下的上一次结果，不取数",
+  quota_store_snapshot: "诊断信息",
+  get_provider_quota_sources: "来源解析，不取数",
+  get_balance:
+    "用量配置弹窗的「测试」：拿表单里的地址和 Key 试查，用户点了才发",
+  get_coding_plan_quota: "同上，试查 Coding Plan",
+  testUsageScript: "用量配置弹窗的「测试」：试跑还没保存的脚本",
+  update_pi_provider_usage_script: "保存用量配置",
+  get_usage_summary: "用量统计（本地会话日志）",
+  get_usage_summary_by_app: "用量统计",
+  get_usage_trends: "用量统计",
+  get_usage_first_date: "用量统计",
+  get_session_usage_summary: "用量统计",
+  get_session_usage_last_sync: "用量统计",
+  sync_session_usage: "用量统计",
+  rebuild_codex_usage: "用量统计",
+  get_codex_sessions_disk_usage: "磁盘占用",
+};
+
+const QUOTA_LIKE = /quota|usage|balance/i;
+
+interface InvokeSite {
+  file: string;
+  command: string;
+  /** 包着这次 invoke 的封装：`api.method` 或函数名；不在封装里时为 undefined */
+  wrapper: string | undefined;
+  /** 封装的形参里有没有 `trigger` */
+  takesTrigger: boolean;
+  /** invoke 的参数对象里有没有 `trigger` */
+  passesTrigger: boolean;
+}
+
+const hasTriggerParameter = (fn: ts.SignatureDeclaration) =>
   fn.parameters.some(
     (parameter) =>
       ts.isIdentifier(parameter.name) && parameter.name.text === "trigger",
   );
 
+/** 包着 `node` 的封装：对象上的方法记成 `api.method`，函数声明记成函数名。 */
+function enclosingWrapper(
+  node: ts.Node,
+): { name: string; fn: ts.SignatureDeclaration } | undefined {
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (ts.isFunctionDeclaration(parent) && parent.name) {
+      return { name: parent.name.text, fn: parent };
+    }
+    if (!ts.isPropertyAssignment(parent) && !ts.isMethodDeclaration(parent)) {
+      continue;
+    }
+    const fn = ts.isPropertyAssignment(parent) ? parent.initializer : parent;
+    const holder = parent.parent.parent;
+    if (
+      ts.isFunctionLike(fn) &&
+      ts.isIdentifier(parent.name) &&
+      ts.isVariableDeclaration(holder) &&
+      ts.isIdentifier(holder.name)
+    ) {
+      return { name: `${holder.name.text}.${parent.name.text}`, fn };
+    }
+  }
+  return undefined;
+}
+
+/** 这段源码里所有 `invoke("命令", …)`。 */
+function invokeSites(file: string, text: string): InvokeSite[] {
+  const sites: InvokeSite[] = [];
+  walk(sourceFile(file, text), (node) => {
+    if (!ts.isCallExpression(node) || calleeName(node) !== "invoke") return;
+    const [command, args] = node.arguments;
+    if (!command || !ts.isStringLiteralLike(command)) return;
+    const wrapper = enclosingWrapper(node);
+    sites.push({
+      file,
+      command: command.text,
+      wrapper: wrapper?.name,
+      takesTrigger: wrapper ? hasTriggerParameter(wrapper.fn) : false,
+      passesTrigger:
+        !!args &&
+        ts.isObjectLiteralExpression(args) &&
+        args.properties.some(
+          (property) =>
+            property.name !== undefined &&
+            ts.isIdentifier(property.name) &&
+            property.name.text === "trigger",
+        ),
+    });
+  });
+  return sites;
+}
+
+const allInvokeSites = files.flatMap(({ name, text }) =>
+  invokeSites(name, text),
+);
+
 /**
- * `src/lib/api/` 里带 `trigger` 参数的就是额度命令：对象上的方法记成 `api.method`；导出的
- * 函数记成函数名，经 `export * as ns from "./file"` 再导出的另记一份 `ns.函数名`。Copilot 的
- * 两个用量接口不经后端的统一刷新入口、没有 `trigger`，单独列出：它们只靠前端把关。
+ * 额度取数的封装 → 谁把关。从 `src/lib/api/` 里实际 `invoke` 额度命令的封装得出：对象上的
+ * 方法是 `api.method`；导出的函数是函数名，经 `export * as ns from "./file"` 再导出的另记
+ * 一份 `ns.函数名`。
  */
-function quotaFetchers(): Set<string> {
-  const fetchers = new Set(["copilotGetUsage", "copilotGetUsageForAccount"]);
+function quotaFetchers(): Map<string, QuotaGate> {
+  const fetchers = new Map<string, QuotaGate>();
   const index = files.find(({ name }) => name === "lib/api/index.ts")?.text;
   const namespaces = new Map(
     [...(index ?? "").matchAll(/export \* as (\w+) from "\.\/(\w+)"/g)].map(
       (match): [string, string] => [`lib/api/${match[2]}.ts`, match[1]],
     ),
   );
-  for (const { name, text } of files) {
-    if (!name.startsWith("lib/api/")) continue;
-    walk(sourceFile(name, text), (node) => {
-      if (ts.isFunctionDeclaration(node)) {
-        if (!node.name || !takesTrigger(node)) return;
-        fetchers.add(node.name.text);
-        const namespace = namespaces.get(name);
-        if (namespace) fetchers.add(`${namespace}.${node.name.text}`);
-        return;
-      }
-      if (!ts.isPropertyAssignment(node) && !ts.isMethodDeclaration(node)) {
-        return;
-      }
-      const fn = ts.isPropertyAssignment(node) ? node.initializer : node;
-      if (!ts.isFunctionLike(fn) || !takesTrigger(fn)) return;
-      const holder = node.parent.parent;
-      if (
-        ts.isIdentifier(node.name) &&
-        ts.isVariableDeclaration(holder) &&
-        ts.isIdentifier(holder.name)
-      ) {
-        fetchers.add(`${holder.name.text}.${node.name.text}`);
-      }
-    });
+  for (const site of allInvokeSites) {
+    const gate = QUOTA_FETCH_COMMANDS[site.command];
+    if (!gate || !site.wrapper || !site.file.startsWith("lib/api/")) continue;
+    fetchers.set(site.wrapper, gate);
+    const namespace = namespaces.get(site.file);
+    if (namespace && !site.wrapper.includes(".")) {
+      fetchers.set(`${namespace}.${site.wrapper}`, gate);
+    }
   }
   return fetchers;
 }
 
-/** 这段源码里不在 `useQuotaQuery(...)` 调用之内的额度取数调用。 */
+/** 这种把关方式的额度取数可以写在哪个查询 hook 里面。 */
+const GATING_HOOKS: Record<QuotaGate, string[]> = {
+  both: ["useQuotaQuery"],
+  frontend: ["useQuotaQuery"],
+  backend: ["useQuotaQuery", "useBackendGatedQuotaQuery"],
+};
+
+/** 这段源码里不在该用的查询 hook 调用之内的额度取数调用。 */
 function ungatedQuotaFetches(
   name: string,
   text: string,
-  fetchers: Set<string>,
+  fetchers: Map<string, QuotaGate>,
 ): string[] {
   const found: string[] = [];
   walk(sourceFile(name, text), (node) => {
     if (!ts.isCallExpression(node)) return;
     const callee = calleeName(node);
-    if (!callee || !fetchers.has(callee)) return;
+    const gate = callee ? fetchers.get(callee) : undefined;
+    if (!callee || !gate) return;
     for (let parent = node.parent; parent; parent = parent.parent) {
       if (
         ts.isCallExpression(parent) &&
-        calleeName(parent) === "useQuotaQuery"
+        GATING_HOOKS[gate].includes(calleeName(parent) ?? "")
       ) {
         return;
       }
@@ -186,38 +293,187 @@ describe("quota refresh policy lives in quotaPolicy.ts and the backend", () => {
     }
   });
 
-  // 「只手动查询额度」在前端由 `useQuotaQuery` 把关。经后端统一刷新入口的额度命令还有后端
-  // 那一道；Copilot 的用量接口没有，绕开 `useQuotaQuery` 就完全不受这个开关管了。
-  it("every quota fetch is issued from inside useQuotaQuery", () => {
-    const fetchers = quotaFetchers();
-    for (const expected of [
-      "copilotGetUsage",
-      "copilotGetUsageForAccount",
-      "subscriptionApi.getQuota",
-      "subscriptionApi.getCodexOauthQuota",
-      "subscriptionApi.getXaiOauthQuota",
-      "subscriptionApi.getClaudeAccountQuota",
-      "subscriptionApi.getAgyAccountQuota",
-      "kimiOAuthApi.quota",
-      "authApi.codebuddyAccountQuota",
-      "authApi.workbuddyAccountQuota",
+  // 额度命令按一份显式名单认（不靠「封装有没有 trigger 形参」）：名单和 `src/lib/api/` 里
+  // 实际调用的命令对得上，新加的额度封装没登记就过不了。
+  it("the quota command list matches the wrappers in src/lib/api", () => {
+    const apiSites = allInvokeSites.filter(({ file }) =>
+      file.startsWith("lib/api/"),
+    );
+    const invoked = new Set(apiSites.map(({ command }) => command));
+
+    // 名单里的命令都还有封装在调（删了命令要把名单一起删）
+    for (const command of [
+      ...Object.keys(QUOTA_FETCH_COMMANDS),
+      ...Object.keys(NOT_QUOTA_FETCH),
     ]) {
-      expect(fetchers, expected).toContain(expected);
+      expect(invoked, command).toContain(command);
     }
+    expect(
+      Object.keys(QUOTA_FETCH_COMMANDS).filter(
+        (command) => command in NOT_QUOTA_FETCH,
+      ),
+    ).toEqual([]);
+
+    // 名字像额度的命令都表过态：是额度取数，还是有原因的例外
+    const undeclared = [...invoked].filter(
+      (command) =>
+        QUOTA_LIKE.test(command) &&
+        !(command in QUOTA_FETCH_COMMANDS) &&
+        !(command in NOT_QUOTA_FETCH),
+    );
+    expect(undeclared).toEqual([]);
+
+    // 带 trigger 的封装调的一定是名单里的额度命令（名字不像额度的也漏不掉）
+    expect(
+      apiSites
+        .filter(
+          (site) =>
+            (site.takesTrigger || site.passesTrigger) &&
+            !(site.command in QUOTA_FETCH_COMMANDS),
+        )
+        .map(({ command }) => command),
+    ).toEqual([]);
+
+    // 经后端刷新入口的额度命令，封装都把 trigger 显式传给后端（后端的参数是必填的）
+    expect(
+      apiSites
+        .filter(
+          (site) =>
+            QUOTA_FETCH_COMMANDS[site.command] !== undefined &&
+            QUOTA_FETCH_COMMANDS[site.command] !== "frontend" &&
+            !(site.takesTrigger && site.passesTrigger),
+        )
+        .map(({ wrapper, command }) => `${wrapper ?? "?"} -> ${command}`),
+    ).toEqual([]);
+
+    // 额度命令只经 `src/lib/api/` 的封装调，别处不直接 invoke
+    expect(
+      allInvokeSites
+        .filter(
+          (site) =>
+            site.command in QUOTA_FETCH_COMMANDS &&
+            (!site.file.startsWith("lib/api/") || !site.wrapper),
+        )
+        .map(({ file, command }) => `${file}: ${command}`),
+    ).toEqual([]);
+  });
+
+  // 「只手动查询额度」在前端由 `useQuotaQuery` 把关。经后端统一刷新入口的额度命令还有后端
+  // 那一道；Copilot 的用量接口没有，绕开 `useQuotaQuery` 就完全不受这个开关管了。供应商卡片
+  // 的脚本额度（第三方余额 / 脚本不受约束）只由后端把关，可以走 `useBackendGatedQuotaQuery`。
+  it("every quota fetch is issued from inside its gating query hook", () => {
+    const fetchers = quotaFetchers();
+    expect(Object.fromEntries(fetchers)).toEqual({
+      copilotGetUsage: "frontend",
+      "copilotApi.copilotGetUsage": "frontend",
+      copilotGetUsageForAccount: "frontend",
+      "copilotApi.copilotGetUsageForAccount": "frontend",
+      "subscriptionApi.getQuota": "both",
+      "subscriptionApi.getCodexOauthQuota": "both",
+      "subscriptionApi.getXaiOauthQuota": "both",
+      "subscriptionApi.getClaudeAccountQuota": "both",
+      "subscriptionApi.getAgyAccountQuota": "both",
+      "kimiOAuthApi.quota": "both",
+      codebuddyAccountQuota: "both",
+      "authApi.codebuddyAccountQuota": "both",
+      workbuddyAccountQuota: "both",
+      "authApi.workbuddyAccountQuota": "both",
+      "usageApi.query": "backend",
+    });
     // 查的是发查询的地方：`lib/query/` 下的 hook，和别处自己用 react-query 发查询的文件。
     // 用户点「测试」时直接调一次命令（用量配置弹窗，带着 `manual`）不是自动查询，不在此列
     const issuesQueries = ({ name, text }: { name: string; text: string }) =>
       !name.startsWith("lib/api/") &&
       (name.startsWith("lib/query/") ||
-        /\b(useQuery|useQueries|useQuotaQuery)\b/.test(text));
+        /\b(useQuery|useQueries|useQuotaQuery|useBackendGatedQuotaQuery)\b/.test(
+          text,
+        ));
     const violations = files
       .filter(issuesQueries)
       .flatMap(({ name, text }) => ungatedQuotaFetches(name, text, fetchers));
     expect(violations).toEqual([]);
   });
 
-  it("the useQuotaQuery guard tells a gated fetch from a bare one", () => {
-    const fetchers = new Set(["copilotGetUsage", "subscriptionApi.getQuota"]);
+  // 「测试」这类用户点了才发的调用不在上面那条的范围里，但经后端刷新入口的命令是带着
+  // trigger 的：写死 `auto` 就会被「只手动查询额度」拦下、还吃复用窗口
+  it("one-off quota calls outside query hooks are manual", () => {
+    const fetchers = quotaFetchers();
+    const offenders: string[] = [];
+    for (const { name, text } of files) {
+      if (name.startsWith("lib/api/") || name === POLICY) continue;
+      walk(sourceFile(name, text), (node) => {
+        if (!ts.isCallExpression(node)) return;
+        const callee = calleeName(node);
+        const gate = callee ? fetchers.get(callee) : undefined;
+        if (!callee || !gate || gate === "frontend") return;
+        const trigger = node.arguments[node.arguments.length - 1];
+        if (
+          trigger &&
+          ts.isStringLiteralLike(trigger) &&
+          trigger.text !== "manual"
+        ) {
+          offenders.push(`${name}: ${callee}("${trigger.text}")`);
+        }
+      });
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it("the invoke scanner reads commands, wrappers and trigger arguments", () => {
+    const sites = invokeSites(
+      "lib/api/sample.ts",
+      `
+        export const sampleApi = {
+          quota: (id: string, trigger: QuotaTrigger) =>
+            invoke<Quota>("sample_quota", { id, trigger }),
+          plain: async (id: string): Promise<Quota> => {
+            return invoke("sample_usage", { id });
+          },
+        };
+        export async function sampleBalance(trigger: QuotaTrigger) {
+          return await invoke("sample_balance", { other: 1 });
+        }
+        const bare = invoke("sample_bare");
+      `,
+    );
+    expect(sites).toEqual([
+      {
+        file: "lib/api/sample.ts",
+        command: "sample_quota",
+        wrapper: "sampleApi.quota",
+        takesTrigger: true,
+        passesTrigger: true,
+      },
+      {
+        file: "lib/api/sample.ts",
+        command: "sample_usage",
+        wrapper: "sampleApi.plain",
+        takesTrigger: false,
+        passesTrigger: false,
+      },
+      {
+        file: "lib/api/sample.ts",
+        command: "sample_balance",
+        wrapper: "sampleBalance",
+        takesTrigger: true,
+        passesTrigger: false,
+      },
+      {
+        file: "lib/api/sample.ts",
+        command: "sample_bare",
+        wrapper: undefined,
+        takesTrigger: false,
+        passesTrigger: false,
+      },
+    ]);
+  });
+
+  it("the gating guard tells a gated fetch from a bare one", () => {
+    const fetchers = new Map<string, QuotaGate>([
+      ["copilotGetUsage", "frontend"],
+      ["subscriptionApi.getQuota", "both"],
+      ["usageApi.query", "backend"],
+    ]);
     const check = (text: string) =>
       ungatedQuotaFetches("sample.ts", text, fetchers);
     expect(
@@ -230,6 +486,11 @@ describe("quota refresh policy lives in quotaPolicy.ts and the backend", () => {
               return subscriptionApi.getQuota(id, trigger) ?? usage;
             },
           });
+        export const useScript = (id: string) =>
+          useBackendGatedQuotaQuery({
+            queryKey: ["usage", id],
+            queryFn: (trigger) => usageApi.query(id, "claude", trigger),
+          });
       `),
     ).toEqual([]);
     expect(
@@ -237,6 +498,17 @@ describe("quota refresh policy lives in quotaPolicy.ts and the backend", () => {
         export const useB = () =>
           useQuery({ queryKey: ["b"], queryFn: () => copilotGetUsage() });
         export const once = () => subscriptionApi.getQuota("claude", "auto");
+        // 官方账号额度、只靠前端把关的接口不能只交给后端把关
+        export const useC = (id: string) =>
+          useBackendGatedQuotaQuery({
+            queryKey: ["c", id],
+            queryFn: async (trigger) => {
+              await copilotGetUsage();
+              return subscriptionApi.getQuota(id, trigger);
+            },
+          });
+        export const useD = () =>
+          useQuery({ queryKey: ["d"], queryFn: () => usageApi.query("p", "claude", "auto") });
         // 别的对象上同名的方法、只是提到名字都不算
         const key = subscriptionKeys.getQuota("x");
         const ref = copilotGetUsage;
@@ -244,6 +516,9 @@ describe("quota refresh policy lives in quotaPolicy.ts and the backend", () => {
     ).toEqual([
       "sample.ts: copilotGetUsage",
       "sample.ts: subscriptionApi.getQuota",
+      "sample.ts: copilotGetUsage",
+      "sample.ts: subscriptionApi.getQuota",
+      "sample.ts: usageApi.query",
     ]);
   });
 
