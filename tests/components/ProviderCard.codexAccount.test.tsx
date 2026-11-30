@@ -8,7 +8,10 @@ import type { AppId, ManagedAuthStatus } from "@/lib/api";
 import { server } from "../msw/server";
 import type { Provider } from "@/types";
 import { createTestQueryClient } from "../utils/testQueryClient";
-import { resolvedQuotaSource, seedQuotaSource } from "../utils/quotaSource";
+import {
+  seedResolvedCard,
+  type QuotaFixtureRuntime,
+} from "../utils/quotaSource";
 
 const codexQuotaFooterProps = vi.hoisted(() => vi.fn());
 
@@ -48,7 +51,8 @@ vi.mock("@/lib/query/failover", () => ({
   useProviderHealth: () => ({ data: undefined }),
 }));
 
-vi.mock("@/lib/query/queries", () => ({
+vi.mock("@/lib/query/queries", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/query/queries")>()),
   useUsageQuery: () => ({ data: undefined }),
 }));
 
@@ -98,16 +102,12 @@ function renderCard(
     onEdit?: (provider: Provider) => void;
     onConfigureUsage?: (provider: Provider) => void;
     planName?: string;
+    runtime?: QuotaFixtureRuntime;
   } = {},
 ) {
   const queryClient = createTestQueryClient();
   const appId = options.appId ?? "codex";
-  seedQuotaSource(
-    queryClient,
-    appId,
-    provider.id,
-    resolvedQuotaSource(appId, provider),
-  );
+  seedResolvedCard(queryClient, appId, provider, options.runtime);
   if (options.planName) {
     queryClient.setQueryData(
       [
@@ -170,17 +170,25 @@ describe("ProviderCard Codex Official account identity", () => {
     },
   );
 
+  // 没绑的卡跟授权中心的默认账号：是哪个号由后端随卡片身份给出（夹具里是 cx-default）
   it("shows the default Codex account when the proxy has no explicit binding", () => {
     const provider = proxyProvider();
     delete provider.meta!.authBinding;
     const status = authStatus("default@example.com");
+    status.default_account_id = "cx-default";
+    status.accounts[0].id = "cx-default";
     status.accounts.unshift({
       ...status.accounts[0],
       id: "another-account",
       login: "another@example.com",
       is_default: false,
     });
-    renderCard(provider, { appId: "claude", status, planName: "Plus" });
+    renderCard(provider, {
+      appId: "claude",
+      status,
+      planName: "Plus",
+      runtime: "signedIn",
+    });
 
     expect(screen.getByText("default@example.com")).toBeInTheDocument();
     expect(screen.getByText("· Plus")).toBeInTheDocument();

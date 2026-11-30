@@ -7,7 +7,7 @@ import type { TemplateType } from "@/config/constants";
 import { usageKeys } from "@/lib/query/usage";
 import type { Provider } from "@/types";
 import { createTestQueryClient } from "../utils/testQueryClient";
-import { resolvedQuotaSource, seedQuotaSource } from "../utils/quotaSource";
+import { seedResolvedCard } from "../utils/quotaSource";
 
 vi.mock("@/components/providers/ProviderActions", () => ({
   ProviderActions: () => null,
@@ -50,12 +50,7 @@ function renderCard({
     },
   };
   const queryClient = createTestQueryClient();
-  seedQuotaSource(
-    queryClient,
-    "claude",
-    provider.id,
-    resolvedQuotaSource("claude", provider),
-  );
+  seedResolvedCard(queryClient, "claude", provider);
   // A disabled React Query observer still receives existing cache entries.
   queryClient.setQueryData(usageKeys.script(provider.id, "claude"), {
     success: true,

@@ -97,9 +97,6 @@ export interface ProviderQuotaSource {
   autoQueryMinutes: number;
 }
 
-/** 一个应用下 `providerId → 额度来源`；null 表示这张卡不查额度。 */
-export type ProviderQuotaSources = Record<string, ProviderQuotaSource | null>;
-
 export interface QuotaEntrySummary {
   key: QuotaSourceKey;
   shape: QuotaShape;
@@ -194,8 +191,6 @@ export const subscriptionApi = {
     apiKey: string,
   ): Promise<import("@/types").UsageResult> =>
     invoke("get_balance", { baseUrl, apiKey }),
-  getProviderQuotaSources: (app: string): Promise<ProviderQuotaSources> =>
-    invoke("get_provider_quota_sources", { app }),
   /**
    * 诊断用：「只手动查询额度」开没开、后端额度仓库里现在有哪些快照（不带原始结果）、
    * 各卡解析到的额度来源。

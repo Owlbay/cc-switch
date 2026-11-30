@@ -172,6 +172,7 @@ const APP_ORDER_SAMPLES: &[&[&str]] = &[
 /// `src/types/subscription.ts`）并按展示方式、账号服务登记额度。每个函数里的 `match` 没有
 /// `_` 分支：新增变体时这里编译不过，把它加进列表、重新生成夹具，前端的测试就会要求补上。
 mod quota_enums {
+    use crate::provider_identity::{AccountBinding, AccountUnresolved, CardKind, UsageTemplates};
     use crate::services::quota::{QuotaAccountService, QuotaDisplay, QuotaFailureKind, QuotaShape};
     use serde_json::{json, Value};
 
@@ -253,17 +254,97 @@ mod quota_enums {
         all
     }
 
+    fn card_kinds() -> Vec<CardKind> {
+        use CardKind::*;
+        let all = vec![
+            Plain,
+            CopilotCliOfficial,
+            CopilotProxy,
+            CodexNativeLogin,
+            CodexAccount,
+            CodexOAuth,
+            GrokAccount,
+            XaiOAuth,
+            WorkbuddyOfficial,
+            CodebuddyOfficial,
+            KimiOfficial,
+            ClaudeAccount,
+            AgyOfficial,
+        ];
+        for kind in &all {
+            match kind {
+                Plain | CopilotCliOfficial | CopilotProxy | CodexNativeLogin | CodexAccount
+                | CodexOAuth | GrokAccount | XaiOAuth | WorkbuddyOfficial | CodebuddyOfficial
+                | KimiOfficial | ClaudeAccount | AgyOfficial => {}
+            }
+        }
+        all
+    }
+
+    fn account_bindings() -> Vec<AccountBinding> {
+        use AccountBinding::*;
+        let all = vec![Explicit, FollowsDefault, FollowsClientLogin];
+        for binding in &all {
+            match binding {
+                Explicit | FollowsDefault | FollowsClientLogin => {}
+            }
+        }
+        all
+    }
+
+    fn unresolved_reasons() -> Vec<AccountUnresolved> {
+        use AccountUnresolved::*;
+        let all = vec![
+            NotBound,
+            NoDefaultAccount,
+            ClientNotSignedIn,
+            ClientAccountNotInAuthCenter {
+                login: "a".to_string(),
+            },
+            ClientLoginUnknown,
+        ];
+        for reason in &all {
+            match reason {
+                NotBound
+                | NoDefaultAccount
+                | ClientNotSignedIn
+                | ClientAccountNotInAuthCenter { .. }
+                | ClientLoginUnknown => {}
+            }
+        }
+        all
+    }
+
+    fn usage_templates() -> Vec<UsageTemplates> {
+        use UsageTemplates::*;
+        let all = vec![Copilot, OfficialSubscription, Script];
+        for templates in &all {
+            match templates {
+                Copilot | OfficialSubscription | Script => {}
+            }
+        }
+        all
+    }
+
     /// 各枚举序列化给前端的全部取值。
     pub(super) fn fixture() -> Value {
         let display_kinds: Vec<Value> = displays()
             .iter()
             .map(|display| serde_json::to_value(display).unwrap()["kind"].clone())
             .collect();
+        let unresolved_reasons: Vec<Value> = unresolved_reasons()
+            .iter()
+            .map(|reason| serde_json::to_value(reason).unwrap()["reason"].clone())
+            .collect();
         json!({
             "displayKinds": display_kinds,
             "accountServices": account_services(),
             "failureKinds": failure_kinds(),
             "shapes": shapes(),
+            "cardKinds": card_kinds(),
+            "accountBindings": account_bindings(),
+            "accountUnresolvedReasons": unresolved_reasons,
+            "usageTemplates": usage_templates(),
         })
     }
 }
@@ -374,16 +455,18 @@ fn backend_constants_match_shared_fixture() {
     );
 }
 
-/// 供应商卡片 → 后端解析出的额度来源，前端卡片测试用的夹具。
+/// 供应商卡片 → 后端算出的身份和额度来源，前端卡片测试用的夹具。
 mod quota_sources {
     use crate::app_config::AppType;
     use crate::provider::Provider;
+    use crate::provider_identity;
     use crate::services::quota::{self, QuotaRuntime};
     use serde_json::{json, Map, Value};
     use std::str::FromStr;
 
-    /// 一张夹具卡：在哪些应用下解析，以及卡片本身（前端测试里的卡和它在来源解析读的那些
-    /// 字段上一致：id、category、settingsConfig、providerType、绑定账号、用量开关与模板）。
+    /// 一张夹具卡：在哪些应用下解析，以及卡片本身（前端测试里的卡和它在身份、来源解析读
+    /// 的那些字段上一致：id、category、settingsConfig、providerType、绑定账号、用量开关与
+    /// 模板）。
     fn card(
         apps: &[&'static str],
         id: &str,
@@ -414,6 +497,7 @@ mod quota_sources {
             xai_default_account: None,
             copilot_cli_account: None,
             copilot_cli_login: None,
+            agy_current_account: None,
             agy_can_switch,
         };
         vec![
@@ -426,6 +510,7 @@ mod quota_sources {
                     xai_default_account: Some("xai-default".into()),
                     copilot_cli_account: Some("gh-cli".into()),
                     copilot_cli_login: Some("octo".into()),
+                    agy_current_account: Some("agy-active".into()),
                     agy_can_switch: true,
                 },
                 false,
@@ -442,6 +527,7 @@ mod quota_sources {
             "xaiDefaultAccount": runtime.xai_default_account,
             "copilotCliAccount": runtime.copilot_cli_account,
             "copilotCliLogin": runtime.copilot_cli_login,
+            "agyCurrentAccount": runtime.agy_current_account,
             "agyCanSwitch": runtime.agy_can_switch,
         })
     }
@@ -823,8 +909,36 @@ mod quota_sources {
                 json!({"env": {}}),
                 json!({"providerType": "xai_oauth", "authBinding": binding("xai_oauth", "xai-1"), "usage_script": script(true, "github_copilot")}),
             ),
-            // 同一个测试里不是 xAI OAuth 的普通卡
-            card(&["claude"], "plain", Some("custom"), json!({}), Value::Null),
+            // 同一个测试里不是 xAI OAuth 的普通卡（Copilot 卡的测试在 Claude Desktop 下也用它）
+            card(
+                &["claude", "claude-desktop"],
+                "plain",
+                Some("custom"),
+                json!({}),
+                Value::Null,
+            ),
+            // ── tests/components/ProviderCard.copilotAccount.test.tsx 里的 Copilot 反代卡 ──
+            card(
+                &["claude-desktop"],
+                "copilot-x",
+                Some("custom"),
+                json!({}),
+                json!({"providerType": "github_copilot"}),
+            ),
+            card(
+                &["claude-desktop"],
+                "copilot-x",
+                Some("custom"),
+                json!({}),
+                json!({"providerType": "github_copilot", "authBinding": binding("github_copilot", "acc-1")}),
+            ),
+            card(
+                &["claude-desktop"],
+                "copilot-x",
+                Some("custom"),
+                json!({}),
+                json!({"providerType": "github_copilot", "authBinding": binding("github_copilot", "deleted-account")}),
+            ),
             // ── tests/components/ProviderCard.codebuddyOfficial.test.tsx 里的卡 ──
             card(
                 &["codebuddy"],
@@ -846,6 +960,35 @@ mod quota_sources {
                 Some("custom"),
                 json!({"id": "glm-4.6", "url": "https://example.com"}),
                 Value::Null,
+            ),
+            // ── tests/components/UsageScriptModal.test.tsx 里的卡 ──
+            card(
+                &["claude"],
+                "sub2api-site",
+                None,
+                json!({"env": {"ANTHROPIC_BASE_URL": "https://api.example.com", "ANTHROPIC_AUTH_TOKEN": "sk-test"}}),
+                json!({"usage_script": {"enabled": true, "language": "javascript", "code": ""}}),
+            ),
+            card(
+                &["claude"],
+                "claude-bound",
+                Some("official"),
+                json!({"env": {}}),
+                json!({"authBinding": binding("claude_official", "acct-1")}),
+            ),
+            card(
+                &["grokbuild"],
+                "grok-bound",
+                Some("official"),
+                json!({}),
+                json!({"authBinding": binding("xai_oauth", "xai-acct-1")}),
+            ),
+            card(
+                &["claude"],
+                "relay-official-template",
+                Some("third_party"),
+                relay(),
+                json!({"usage_script": script(true, "official_subscription")}),
             ),
             // ── tests/components/UsagePolling.test.tsx 里的脚本额度卡 ──
             card(
@@ -973,7 +1116,8 @@ mod quota_sources {
         ]
     }
 
-    /// 前端卡片测试从 `tests/config/quotaSources.json` 取额度来源；确认改动后用
+    /// 前端卡片测试从 `tests/config/quotaSources.json` 取每张卡的身份和额度来源（和
+    /// `get_provider_cards` 下发的是同一份计算）；确认改动后用
     /// `CC_SWITCH_UPDATE_GOLDEN=1 cargo test quota_sources_match_shared_fixture` 重新生成。
     #[test]
     fn quota_sources_match_shared_fixture() {
@@ -985,17 +1129,7 @@ mod quota_sources {
             .map(|(apps, card)| {
                 let provider: Provider =
                     serde_json::from_value(card.clone()).expect("fixture card is a provider");
-                // 「是不是官方卡」用的是来源解析自己的判断（`is_official_card`），界面的
-                // `isOfficialCard` 要和它逐张一致
-                let official: Map<String, Value> = apps
-                    .iter()
-                    .map(|app| {
-                        let app_type = AppType::from_str(app).expect("fixture app");
-                        let official = quota::is_official_card(&app_type, &provider);
-                        (app.to_string(), json!(official))
-                    })
-                    .collect();
-                let sources: Map<String, Value> = apps
+                let resolved: Map<String, Value> = apps
                     .into_iter()
                     .map(|app| {
                         let app_type = AppType::from_str(app).expect("fixture app");
@@ -1003,14 +1137,24 @@ mod quota_sources {
                             .iter()
                             .filter(|(_, _, agy_only)| !agy_only || app_type == AppType::Agy)
                             .map(|(name, runtime, _)| {
-                                let source = quota::resolve(&app_type, &provider, runtime);
-                                (name.to_string(), json!(source))
+                                let identity =
+                                    provider_identity::identify(&app_type, &provider, runtime);
+                                let source =
+                                    quota::resolve_identified(&app_type, &provider, &identity);
+                                let test_source =
+                                    quota::resolve_as_enabled(&app_type, &provider, runtime);
+                                let resolved = json!({
+                                    "identity": identity,
+                                    "quotaSource": source,
+                                    "quotaTestSource": test_source,
+                                });
+                                (name.to_string(), resolved)
                             })
                             .collect();
                         (app.to_string(), Value::Object(by_runtime))
                     })
                     .collect();
-                json!({"provider": card, "official": official, "sources": sources})
+                json!({"provider": card, "resolved": resolved})
             })
             .collect();
         let runtimes: Map<String, Value> = runtimes

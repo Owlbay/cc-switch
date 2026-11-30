@@ -6,7 +6,7 @@ import type { AppId, ManagedAuthStatus } from "@/lib/api";
 import { agyAuthStatusQuery } from "@/lib/query/subscription";
 import type { Provider } from "@/types";
 import { createTestQueryClient } from "../utils/testQueryClient";
-import { resolvedQuotaSource, seedQuotaSource } from "../utils/quotaSource";
+import { seedResolvedCard } from "../utils/quotaSource";
 
 vi.mock("@/components/providers/ProviderCardActions", () => ({
   ProviderCardActions: () => null,
@@ -35,7 +35,8 @@ vi.mock("@/lib/platform", async (importOriginal) => ({
 vi.mock("@/lib/query/failover", () => ({
   useProviderHealth: () => ({ data: undefined }),
 }));
-vi.mock("@/lib/query/queries", () => ({
+vi.mock("@/lib/query/queries", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/query/queries")>()),
   useUsageQuery: () => ({ data: undefined }),
 }));
 
@@ -45,17 +46,15 @@ function renderCard(
   cachedAgyAuthStatus?: ManagedAuthStatus,
 ) {
   const queryClient = createTestQueryClient();
-  // 能不能切 agy 的登录由后端按平台判断：夹具里两种平台各解析了一份
+  // 能不能切 agy 的登录由后端按平台判断：夹具里两种平台各解析了一份。界面读过 agy 的登录
+  // 状态之后，后端就知道 agy 登着哪个号（夹具里是 agy-active）
   const runtime =
     appId !== "agy" || platform.mac || platform.linux
-      ? "signedOut"
+      ? cachedAgyAuthStatus
+        ? "signedIn"
+        : "signedOut"
       : "signedOutNoAgySwitch";
-  seedQuotaSource(
-    queryClient,
-    appId,
-    provider.id,
-    resolvedQuotaSource(appId, provider, runtime),
-  );
+  seedResolvedCard(queryClient, appId, provider, runtime);
   if (cachedAgyAuthStatus) {
     // A disabled React Query observer still receives existing cache entries.
     queryClient.setQueryData(agyAuthStatusQuery.queryKey, cachedAgyAuthStatus);

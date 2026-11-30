@@ -34,7 +34,9 @@
 ```
 
 - **来源键**（`src-tauri/src/services/quota/key.rs` 的 `QuotaSourceKey`）说明一份额度属于谁：`ClientLogin { app }` 是客户端自己的登录，`Account { service, account_id }` 是授权中心的账号，`Provider { app, provider_id }` 是第三方余额或自定义脚本。每个键下只存一种形状（`QuotaSourceKey::shape`）。
-- **来源解析**（`services/quota/source.rs` 的 `resolve`）决定一张卡的额度属于哪个键、界面按哪种方式展示（`QuotaDisplay`，绑定的账号在里面）、多久定时重查一次（`QuotaSource.auto_query_minutes`，每种卡都是具体数值，界面不另设默认）。只有后端解析，前端经 `get_provider_quota_sources` 拿结果。
+- **卡片身份**（`src-tauri/src/provider_identity.rs` 的 `identify`）回答“这张卡是谁的”：是不是官方卡（`official`）、界面按哪种卡画（`CardKind`）、用授权中心的哪个账号（`CardAccount`：哪个服务、账号 id、是卡上绑的还是跟默认账号 / 客户端登录、定不出时的原因）、有没有“配置用量查询”入口、没存过开关时默认查不查、用量配置弹窗给哪些模板（`CardUsage`）。只有这一处判断，Copilot 卡也只在这里认（`copilot_evidence`）。
+- **来源解析**（`services/quota/source.rs` 的 `resolve`）在那份身份之上加用量开关、模板和间隔，决定一张卡的额度属于哪个键、界面按哪种方式展示（`QuotaDisplay`，绑定的账号在里面）、多久定时重查一次（`QuotaSource.auto_query_minutes`，每种卡都是具体数值，界面不另设默认）。身份说是哪个账号，来源就按哪个账号，不各算各的。
+- **下发**：`get_provider_cards` 命令把供应商列表连同每张卡的身份、额度来源、弹窗“测试”查的来源（`quotaTestSource`）一次返回。前端的列表查询（`src/lib/query/queries.ts` 的 `providersQueryOptions`）把它们存成一条缓存，卡片用 `useProviderCardInfo`（`src/lib/query/quotaSource.ts`）读：卡片渲染时身份和列表总是同时可用。卡片副标题、用量配置入口、用量配置弹窗、托盘账号标签都读这份身份，不读卡上的 `meta` / `settingsConfig` / `category` 自己判断。
 - **刷新入口**（`services/quota/refresh.rs` 的 `refresh` / `refresh_interactive`）决定这一次要不要真的去查：“只手动查询额度”、复用窗口、手动刷新绕过缓存都在这里。额度仓库只有它写。所有额度命令都带必填的 `trigger: QuotaTrigger` 参数并调它，没有例外。按来源键分派到各服务取数函数的代码在旁边的 `services/quota/fetch.rs`。“只手动查询额度”拦的是查官方账号接口的请求：账号键、客户端登录键一定是；按供应商存的键看来源解析的结果（`QuotaSource::queries_official_api`），所以替一张卡刷新时用 `QuotaSource::request()` 拿请求，不要自己拿键拼。
 - **失败类别**（`services/quota/failure.rs` 的 `QuotaFailureKind`）由取数处给出，仓库条目上记着（`QuotaEntry::failure`）。界面和托盘只读类别，不匹配报错文案。瞬时失败后上一次成功的结果还展示 `KEEP_LAST_GOOD_MS`（后端 `failure.rs`、前端 `src/lib/query/queries.ts` 各一份，值经 `backendConstants.json` 比对）。
 - **前端登记表**（`src/components/quota/quotaRegistry.tsx` 的 `QUOTA_REGISTRY`）按 `QuotaDisplay.kind` 登记“怎么查、怎么转成额度行、套餐名从哪读”。供应商卡片的额度区、授权中心的额度列、“全部刷新”、副标题里的套餐、事件同步用的缓存键都从它取。
@@ -83,13 +85,12 @@
 | `src/config/appSpecs.ts` | `officialSubscription: true` | `tests/config/appSpecs.test.ts` |
 | `tests/config/appSpecs.json` | 用上面的命令重新生成 | `app_specs_match_shared_fixture` |
 
-来源解析不用改：`resolve` 对开了官方订阅额度的官方卡已经返回 `ClientLogin`。应用在 `TRAY_APPS` 里的话托盘也直接可用。
+身份和来源解析都不用改：`identify` 对官方卡给出 `official: true`、用量模板 `officialSubscription`，`resolve` 对开了官方订阅额度的官方卡返回 `ClientLogin`。卡片上的“配置用量查询”入口、用量配置弹窗里的“官方订阅额度”模板和“测试”（查客户端登录）都跟着身份走，前端不用改。应用在 `TRAY_APPS` 里的话托盘也直接可用。
 
-没人拦、要自己记得的三处：
+没人拦、要自己记得的两处：
 
-- **什么算官方卡。** `source.rs` 的 `is_official_card` 对新应用只认 `category == "official"`（最后的 `_ => false`）；按配置认（没有自定义地址 / API Key 就算官方）的只有 Claude、Codex、Gemini、Antigravity、Copilot CLI、Kimi。新应用的官方卡必须由预设或保存逻辑写上 `category: "official"`，否则 `resolve` 走不到 `ClientLogin`，额度静默不显示。要给新应用加按配置认的规则，后端改 `is_official_card`，前端改 `src/utils/providerCapabilities.ts` 的 `isOfficialCard`，并在 `frontend_parity_tests.rs` 的 `quota_sources::cards()` 里补两张卡（是 / 不是各一张）——补了卡之后 `tests/utils/officialCard.test.ts` 才会比对两边。
+- **什么算官方卡。** `provider_identity.rs` 的 `is_official_card` 对新应用只认 `category == "official"`（最后的 `_ => false`）；按配置认（没有自定义地址 / API Key 就算官方）的只有 Claude、Codex、Gemini、Antigravity、Copilot CLI、Kimi。新应用的官方卡必须由预设或保存逻辑写上 `category: "official"`，否则身份里 `official` 是 `false`，`resolve` 走不到 `ClientLogin`，额度静默不显示、弹窗里也没有官方订阅模板。要给新应用加按配置认的规则，只改 `is_official_card` 一处（前端没有对应的判断），在同目录 `provider_identity/tests.rs` 的表里补用例，并在 `frontend_parity_tests.rs` 的 `quota_sources::cards()` 里补两张卡（是 / 不是各一张）后重新生成夹具。
 - **过期提示里的 CLI 名。** 登录过期时界面提示“请运行 `<命令>` 重新登录”，命令名默认就是 appId（`quotaRegistry.tsx` 的 `cliCommand`）。CLI 的命令和 appId 不同的（Grok Build 的命令是 `grok`）要在 `cliCommand` 里加一条。
-- **用量配置弹窗。** `src/components/UsageScriptModal.tsx` 用 `isOfficialSubscriptionCard` 决定给不给“官方订阅额度”模板；`handleTest` 里 `TEMPLATE_TYPES.OFFICIAL_SUBSCRIPTION` 分支对没绑账号的官方卡调 `subscriptionApi.getQuota(appId, "manual")`。新应用不用改，但第一条没做对时这里同样不会出现官方订阅模板。
 
 ### 捷径二：授权中心的账号
 
@@ -103,8 +104,9 @@
 | 取数函数所在的服务文件 | 按账号 id 查，返回 `SubscriptionQuota`（见“取数函数的共同约定”） | 下一行引用它 |
 | `src-tauri/src/services/quota/fetch.rs` | `fetch` 的 `match service` 加一条分派 | 编译器 |
 | `src-tauri/src/services/quota/refresh.rs` | `interactive_max_age` 给出自动查询的复用窗口（一般是零，每次都查；取数很慢的才给窗口） | 编译器 |
-| `src-tauri/src/services/quota/source.rs` | `QuotaDisplay` 加一个成员（带 `account_id`）；`resolve` 加一条规则：什么样的卡属于这种账号、默认查不查、绑定的账号 id 是什么、`auto_query_minutes` 给多少（没有可配置间隔的用 `DEFAULT_AUTO_QUERY_MINUTES`，不定时重查给 0）。同文件的测试表补上这种卡 | `QuotaDisplay` 成员：编译器（见下一行）。**`resolve` 的规则没人拦**：漏了这种卡就落到通用的“官方卡 / 脚本”分支，不报错 |
-| `src-tauri/src/frontend_parity_tests.rs` | `quota_enums` 里的 `account_services`、`displays` 各加一项；`quota_sources::cards()` 加这种卡。然后重新生成两份夹具：`CC_SWITCH_UPDATE_GOLDEN=1 cargo +1.95 test backend_constants_match_shared_fixture` 和 `CC_SWITCH_UPDATE_GOLDEN=1 cargo +1.95 test quota_sources_match_shared_fixture`，提交 `tests/config/backendConstants.json`、`tests/config/quotaSources.json` | 列表：编译器（`match` 没有 `_`）。夹具没重新生成：这两条测试。**`cards()` 里没加卡没人拦** |
+| `src-tauri/src/provider_identity.rs` | 这张卡是谁的在这里加：`CardKind` 加一个成员；`identify` 里加一条规则——什么样的卡属于这种、用哪个账号（`CardAccount::explicit` / `bound_or_default` / `follows_client_login`，读卡上绑定的账号只能用这里的 `bound`）、有没有用量配置入口（`configurable`）、没存过开关时默认查不查（`default_enabled`）、弹窗给哪些模板；副标题要写账号的种类加进 `CardKind::shows_account`。同目录 `tests.rs` 的表补上这种卡（官方 / 非官方、绑了 / 没绑、定不出账号各一条） | `CardKind` 成员：编译器（下面几处 `match` 没有 `_`）。**`identify` 的规则没人拦**：漏了这种卡就是 `Plain`，副标题写网址、额度落到通用分支 |
+| `src-tauri/src/services/quota/source.rs` | `QuotaDisplay` 加一个成员（带 `account_id`）；`resolve_identified` 的 `match` 里给新的 `CardKind` 加一条：键从身份里的账号来（`account_key`），再定 `auto_query_minutes`（没有可配置间隔的用 `DEFAULT_AUTO_QUERY_MINUTES`，不定时重查给 0）和要不要看用量开关。这里不再读卡上的绑定、不认官方卡。同文件的测试表补上这种卡 | `QuotaDisplay` 成员：编译器（见下一行）。**没给新 `CardKind` 写分支没人拦**（`match` 末尾有通用的 `_`）：落到“官方卡 / 脚本”分支，不报错 |
+| `src-tauri/src/frontend_parity_tests.rs` | `quota_enums` 里的 `account_services`、`displays`、`card_kinds` 各加一项；`quota_sources::cards()` 加这种卡。然后重新生成两份夹具：`CC_SWITCH_UPDATE_GOLDEN=1 cargo +1.95 test backend_constants_match_shared_fixture` 和 `CC_SWITCH_UPDATE_GOLDEN=1 cargo +1.95 test quota_sources_match_shared_fixture`，提交 `tests/config/backendConstants.json`、`tests/config/quotaSources.json` | 列表：编译器（`match` 没有 `_`）。夹具没重新生成：这两条测试。**`cards()` 里没加卡没人拦** |
 | `src-tauri/src/commands/` 下这个应用的命令文件 | 加额度命令：`trigger: QuotaTrigger` 是必填参数；拼出账号键（`QuotaSourceKey::account` 自己去掉账号 id 首尾的空白），调 `quota::refresh_interactive(&app, key, trigger)`，把结果 `into_subscription()` 返回。照 `commands/kimi_oauth.rs` 的 `kimi_oauth_quota` | 没调刷新入口：`quota::tests::registered_quota_commands_fetch_through_refresh` |
 | `src-tauri/src/lib.rs` | 在 `generate_handler!` 里注册这个命令 | `tests/lib/registeredCommands.test.ts`（前端调了没注册的命令） |
 | `src-tauri/src/services/quota/mod.rs` | 测试里的 `QUOTA_FETCH_COMMANDS` 加上这个命令名 | `registered_quota_commands_fetch_through_refresh`（名字带 quota / usage / balance 的命令必须表态） |
@@ -115,9 +117,11 @@
 | 文件 | 改什么 | 漏了会怎样 |
 | --- | --- | --- |
 | `src/lib/api/subscription.ts` | `QUOTA_ACCOUNT_SERVICES` 数组、`QuotaDisplay` 类型和它下面的 `QUOTA_DISPLAY_KIND_TABLE` 各加一项（顺序照后端的）；加命令封装（带 `trigger` 参数并传给后端） | `tests/config/backendConstants.test.ts`（取值）；`tests/lib/quotaPolicyBoundary.test.ts`（封装没带 `trigger`） |
+| `src/lib/api/providers.ts` | `CARD_KINDS` 加上新的卡片种类（顺序照后端的） | `tests/config/backendConstants.test.ts` |
+| `src/components/providers/ProviderCard.tsx` | `renderSubtitle` 的 `switch (identity.kind)` 给新种类加一条：副标题写账号的，用 `accountSubtitle` 或在 `ProviderCardAccountLines.tsx` 加一个按账号 id 查名字的组件（账号 id 从 `identity.account` 来）；不写账号的并进 `plain` 那一组 | typecheck（`switch` 末尾有 `satisfies never`） |
 | `tests/lib/quotaPolicyBoundary.test.ts` | `QUOTA_FETCH_COMMANDS` 加上命令名（`"both"`）；“every quota fetch is issued from inside its gating query hook” 里的封装清单加上新封装 | 这条测试自己（名字像额度的命令没表态） |
-| `src/lib/query/subscription.ts` | 加查询 hook，用 `useQuotaQuery` 发请求（不要直接用 `useQuery`），定时重查用 `autoRefetchOptions(autoQuery, autoQueryIntervalMinutes)`，间隔从参数来、不写默认值 | `quotaPolicyBoundary.test.ts`（不经 `useQuotaQuery` 调额度命令） |
-| `src/components/quota/quotaRegistry.tsx` | `QUOTA_REGISTRY` 加一条，`ACCOUNT_QUOTA_KIND` 加一行映射 | typecheck（两处都有 `satisfies`）；`tests/components/quotaRegistry.test.tsx`（声明的缓存键和 hook 实际用的不一致） |
+| `src/lib/query/subscription.ts` | 用 `quotaQuerySpec` 声明这条查询（缓存键加带 `trigger` 的取数函数），再加查询 hook：把声明展开给 `useQuotaQuery`（不要直接用 `useQuery`），定时重查用 `autoRefetchOptions(autoQuery, autoQueryIntervalMinutes)`，间隔从参数来、不写默认值 | `quotaPolicyBoundary.test.ts`（不经 `useQuotaQuery` / `quotaQuerySpec` 调额度命令） |
+| `src/components/quota/quotaRegistry.tsx` | `QUOTA_REGISTRY` 加一条，`ACCOUNT_QUOTA_KIND` 加一行映射。这种卡有用量配置入口时给条目加 `test: queryTest(...)`，用的是上一行那份查询声明 | typecheck（两处都有 `satisfies`）；`tests/components/quotaRegistry.test.tsx`（声明的缓存键和 hook 实际用的不一致）。**漏了 `test` 没人拦**：弹窗里点“测试”报“无结果” |
 | 授权中心这个应用的账号区 | 账号行的额度列写 `<AccountQuota service="..." accountId={...} login={...} />`，套餐用 `useAccountQuotaPlans("...", ids)` | **没人拦** |
 
 登记表的一条长这样（Claude 官方账号的写法）：
@@ -154,15 +158,14 @@ claudeAccount: withAccount("claudeAccount", {
 
 关于间隔：卡片多久定时重查一次只有一个来源——后端 `QuotaSource.auto_query_minutes`，登记表经 `autoQueryOptions(args)` 原样交给 hook；hook 和登记表里都不写默认值。授权中心的账号行不轮询，缓存比 `QUOTA_STALE_AFTER_MS`（`src/lib/query/quotaPolicy.ts`，前端唯一的时效常量）旧了才在打开页面时查一次。
 
-不用碰：`AccountQuota.tsx`、`RefreshAllQuotaButton.tsx`、`useUsageCacheBridge.ts`（数据是 `SubscriptionQuota` 的账号服务按登记表里的 `keyPrefix` 自动同步）、额度仓库、失败分类、任何展示组件。
+不用碰：`AccountQuota.tsx`、`RefreshAllQuotaButton.tsx`、`useUsageCacheBridge.ts`（数据是 `SubscriptionQuota` 的账号服务按登记表里的 `keyPrefix` 自动同步）、额度仓库、失败分类、任何展示组件。因为身份由后端下发，下面这些也不用碰：卡片上“配置用量查询”入口出不出现（`identity.usage.configurable`）、用量配置弹窗的默认开关和模板（`UsageScriptModal.tsx` 读 `identity.usage`）、弹窗“测试”查哪个账号（按 `quotaTestSource` 经登记表发卡片那条查询）、`src/utils/providerCapabilities.ts`（里面只剩路由、切换用的判断）。
 
-捷径二里没人拦、要自己记得的位置（都是“这张卡是谁的”在额度之外的另一处判断，后续会单独收进后端）：
+捷径二里没人拦、要自己记得的位置：
 
-- **卡片副标题和“配置用量查询”入口。** `src/components/providers/ProviderCard.tsx` 里副标题是一条 `? :` 链（`CodebuddyOfficialAccountLine` → `WorkBuddyOfficialAccountLine` → Codex → `GrokBoundAccountLine` → `ClaudeBoundAccountLine` → …），账号那一行的组件在 `ProviderCardAccountLines.tsx`。新服务要显示绑定的账号，得在链里加一环、在 `ProviderCardAccountLines.tsx` 加一个组件。同文件传给 `ProviderCardActions` 的 `onConfigureUsage` 是一串条件：没有用量开关、恒查的卡（Copilot 反代、Codex OAuth、xAI OAuth）在这里把入口置为 `undefined`；新服务属于这一类时要加进去，否则卡片上会多出一个改了也不生效的入口。
-- **用量配置弹窗的默认开关和“测试”。** `src/components/UsageScriptModal.tsx`：绑了账号的官方卡默认开着（`defaultsToEnabled` 逐个服务列着，Copilot CLI 官方卡另有 `isCopilotCliOfficial` 那一段初始化）；`handleTest` 按模板分支，`TEMPLATE_TYPES.OFFICIAL_SUBSCRIPTION` 分支里再按“这张卡绑的是哪种账号”选命令（`getCodexOauthQuota` / `getClaudeAccountQuota` / `getXaiOauthQuota`，都带 `"manual"`）。新服务的卡默认要查、或“测试”要按账号查时，这两处各加一段；漏了的后果是弹窗里开关默认关着（而卡片实际在查），“测试”查的是客户端登录而不是卡上绑的号。
-- **跟随默认账号的服务要加 `QuotaRuntime` 字段。** 没绑账号的卡跟着授权中心默认账号走时（Codex OAuth、xAI OAuth、Copilot 那样），`source.rs` 的 `QuotaRuntime` 加一个 `<服务>_default_account` 字段，`QuotaRuntime::load_from` 从磁盘上的账号表读它，`resolve` 用它拼账号键；`frontend_parity_tests.rs` 的 `runtimes()` / `runtime_json` 和 `source.rs` 测试里的 `signed_in()` / `signed_out()` 也要补（这几处漏了编译器会拦，因为结构体字面量缺字段）。前端的 `useQuotaSourceSync`（`src/lib/query/quotaSource.ts`）盯着 `managed-auth-status` 查询，默认账号变了会让额度来源重新解析，不用改。
+- **身份规则本身。** `identify` 里漏了新卡种不报错（见后端表格第一行）：卡片照普通卡画、额度落到通用分支。加完规则先看 `provider_identity/tests.rs` 的表和重新生成的 `quotaSources.json` 里这张卡的 `identity` 对不对。
+- **跟随默认账号的服务要加 `QuotaRuntime` 字段。** 没绑账号的卡跟着授权中心默认账号走时（Codex OAuth、xAI OAuth、Copilot 那样），`source.rs` 的 `QuotaRuntime` 加一个 `<服务>_default_account` 字段，`QuotaRuntime::load_from` 从磁盘上的账号表读它，`identify` 用 `CardAccount::bound_or_default` 把它定成这张卡的账号；`frontend_parity_tests.rs` 的 `runtimes()` / `runtime_json`、`source.rs` 和 `provider_identity/tests.rs` 里的 `signed_in()` / `signed_out()` 也要补（这几处漏了编译器会拦，因为结构体字面量缺字段）。前端的 `useQuotaSourceSync`（`src/lib/query/quotaSource.ts`）盯着 `managed-auth-status` 查询，默认账号变了会让供应商列表（连同身份和来源）重新解析，不用改。后端只有在界面读过状态之后才知道当前登着谁的服务（agy 那样，登录在钥匙串里）要加进同文件的 `LEARNED_ON_FIRST_READ`，否则启动后第一次读到登录时卡片不会跟着更新。
 - **查询缓存不是纯 `SubscriptionQuota` 的服务要在同步桥加分支。** `useUsageCacheBridge.ts` 的 `syncSubscription` 默认把事件里的 `SubscriptionQuota` 原样写进缓存。缓存里的数据比它多一层的（Claude 账号额度带着 `plan`）要在那里加分支，否则托盘刷新一次，卡片上多出来的那部分就被抹掉。
-- **进托盘要改账号标签。** 托盘子菜单里写的账号名来自 `src-tauri/src/tray.rs` 的 `TrayAccountLabels`（各服务磁盘上的账号表）和 `provider_account_label`（按卡片找它用的是哪个号）。新服务的卡要在托盘里显示账号名，这两处各加一段。
+- **进托盘要加账号名表。** 托盘子菜单里写的账号名：是哪个号由卡片身份定（`provider_account_label` 读 `identify` 的结果，和卡片副标题同一份），名字来自 `src-tauri/src/tray.rs` 的 `TrayAccountLabels`（各服务磁盘上的账号表）。新服务的卡要在托盘里显示账号名：`TrayAccountLabels` 加一个字段、`load_from_disk` 里读它、`label` 的 `match` 里加一条（这个 `match` 没有 `_`，新增 `QuotaAccountService` 成员时编译器会拦）。
 - **`commands/auth.rs` 的 auth provider → 服务映射**见上面后端表格最后一行：经授权中心删号的服务漏了表会被测试拦住，自己删号的服务漏了 `forget_account` 没人拦。
 
 ### 特殊形状：数据装不进 SubscriptionQuota
@@ -202,7 +205,7 @@ claudeAccount: withAccount("claudeAccount", {
 
 托盘只列 `src-tauri/src/tray.rs` 里 `TRAY_APPS` 的应用，是产品范围。新应用不进托盘就不用改。
 
-要进托盘时：把应用加进 `TRAY_APPS`；归一成 `SubscriptionQuota` 的直接可用（`subscription_lines`），脚本结果走 `script_lines`，特殊形状在 `cached_usage_view` 里加一条就地转行（见上表）。没查到时写什么不按形状分：`failure_view` 读仓库条目上的失败类别（没登录不说话，登录过期、令牌待刷新各有一句，其余写“额度查询失败”）。需要新文案的硬编码在 `tray.rs` 的 `TrayTexts`，每种语言都要写。账号名见捷径二末尾的 `TrayAccountLabels` / `provider_account_label`。
+要进托盘时：把应用加进 `TRAY_APPS`；归一成 `SubscriptionQuota` 的直接可用（`subscription_lines`），脚本结果走 `script_lines`，特殊形状在 `cached_usage_view` 里加一条就地转行（见上表）。没查到时写什么不按形状分：`failure_view` 读仓库条目上的失败类别（没登录不说话，登录过期、令牌待刷新各有一句，其余写“额度查询失败”）。需要新文案的硬编码在 `tray.rs` 的 `TrayTexts`，每种语言都要写。账号名见捷径二末尾的 `TrayAccountLabels`；托盘不自己判断卡是谁的（读绑定账号、认官方卡、认 Copilot 卡都在 `provider_identity.rs`）。
 
 托盘面板弹出时只替不在用的卡补查两类来源：按供应商存的（余额、套餐、脚本）和 Copilot 账号（`QuotaSource::panel_refresh_minutes`）。别的账号额度由它们自己的卡片查，面板只读仓库。
 
@@ -229,24 +232,25 @@ claudeAccount: withAccount("claudeAccount", {
 | `subscription::tests::every_official_subscription_app_has_a_fetcher` 加 `get_subscription_quota` 里没有 `_ =>` 的 `match` | 应用表说有官方订阅额度却没有取数分支（额度静默不显示），或反过来 | 取数分支本身对不对；`is_official_card` 认不认这个应用的官方卡 |
 | `quota::tests::quota_snapshots_stay_in_quota_store` | 在额度模块之外自己攒一份额度缓存（按 `QUOTA_VALUES` 里的类型名认） | 新结果类型没加进 `QUOTA_VALUES` 时的私有缓存 |
 | `quota::tests::quota_is_written_only_through_refresh` | 绕过刷新入口直接写额度仓库 | — |
-| `quota::tests::quota_source_is_resolved_only_here` | 在别处按用量开关、模板、绑定账号自己判断额度来源（按几个函数名和写法认） | 换个写法的来源判断；前端卡片副标题、用量弹窗、托盘账号标签里“这张卡是谁的”的判断 |
+| `quota::tests::quota_source_is_resolved_only_here` | 在别处按用量开关、模板、绑定账号自己判断额度来源（按几个函数名和写法认） | 换个写法的来源判断 |
+| `provider_identity::tests::card_identity_is_decided_only_here` | 托盘（`tray.rs`、`tray_panel.rs`）、命令层（`commands/`）、额度模块（`services/quota/`）自己读卡上绑定的账号（`managed_account_id_for`、`.auth_binding`、`github_account_id`）、认 Copilot / OAuth 卡（`is_github_copilot()`、`is_copilot_url(`、`ProviderKind::of(`、`is_codex_oauth()`、`is_xai_oauth()`）；托盘和命令层另外不能比 category 认官方卡（`has_official_category()`、`== Some("official")`）。有意留下的读取列在 `ALLOWED` 里并写明原因 | 这几个目录之外的文件（切换、代理转发照常读卡上的字段）；换个写法（比如自己解析 `settings_config` 里的地址）的身份判断；额度模块里按 category 的判断 |
+| `provider_identity` 的规则测试表 | 每种卡的身份（官方 / 非官方、各账号服务、卡上绑的 / 跟默认账号 / 跟客户端登录 / 定不出账号、Copilot 卡的三种认法、用量入口与默认开关）被改坏 | 没写进表的新卡种 |
 | `quota::tests::registered_quota_commands_fetch_through_refresh` | 注册了名字带 quota / usage / balance 的命令却没表态；名单里的额度命令函数体不调刷新入口 | 名字不带这三个词、又直接取数的命令 |
 | `quota::failure` 的测试 | 把 5xx 当成登录过期，或把没标成功的结果当成成功 | 取数处标错类别 |
 | `quota::store` / `quota::refresh` 的测试 | 每种形状的读写、失败占位、keep-last-good；“只手动查询额度”下自动触发不取数；确定性失败覆盖旧数据、瞬时失败不覆盖 | 新形状没加用例时它的这些行为 |
 | `quota::source` 的规则测试表、`every_card_kind_has_a_concrete_auto_query_interval` | 来源解析的规则被改坏；某种卡的定时重查间隔变了 | 没写进表的新卡种 |
 | `commands::auth` 的 `auth_providers_and_quota_account_services_map_one_to_one` | 加了账号服务，却没说明它的账号删除、登出时在哪里清快照 | 写了 `false`（自己删号）却没调 `forget_account` |
-| `frontend_parity_tests` 的 `backend_constants_match_shared_fixture`、`tests/config/backendConstants.test.ts` | 后端的展示方式、账号服务、失败类别、结果形状、`KEEP_LAST_GOOD_MS` 和前端手抄的不一致 | — |
-| `frontend_parity_tests` 的 `quota_sources_match_shared_fixture` | 来源解析的规则或“是不是官方卡”变了（夹具卡片解析出的结果和提交的 `quotaSources.json` 不同） | 夹具里没有的卡 |
-| `tests/utils/officialCard.test.ts` | 前端 `isOfficialCard` / `isOfficialSubscriptionCard` 和后端 `is_official_card` 对夹具里某张卡的结果不一样 | 夹具里没有的卡（新应用按配置认时要补卡） |
+| `frontend_parity_tests` 的 `backend_constants_match_shared_fixture`、`tests/config/backendConstants.test.ts` | 后端的展示方式、账号服务、失败类别、结果形状、卡片种类、账号的绑定方式和定不出的原因、用量模板集、`KEEP_LAST_GOOD_MS` 和前端手抄的不一致 | — |
+| `frontend_parity_tests` 的 `quota_sources_match_shared_fixture` | 身份或来源解析的规则变了（夹具卡片算出的身份、额度来源、“测试”来源和提交的 `quotaSources.json` 不同）。前端卡片、弹窗测试从这份夹具取身份，没有“前端再算一遍”可比 | 夹具里没有的卡 |
 | `quotaRegistry.tsx` 的 `satisfies`（typecheck） | 后端加了展示种类或账号服务，前端登记表没加 | — |
 | `tests/components/quotaRegistry.test.tsx` | 登记表声明的缓存键和查询 hook 实际用的不一致；账号行画不出来；卡片没按后端给的间隔轮询、账号行在轮询 | 新种类没加进用例表时它的间隔 |
-| `tests/components/ProviderCard.quotaSource.test.tsx` | `ProviderCard.tsx` 里重新出现来源判断或按服务引入额度组件 | 副标题链、`onConfigureUsage` 条件里的身份判断 |
+| `tests/components/ProviderCard.quotaSource.test.tsx` | `ProviderCard.tsx` 里重新出现来源判断或按服务引入额度组件；`ProviderCard.tsx`、`ProviderCardAccountLines.tsx`、`UsageScriptModal.tsx`、`CopilotCliQuotaFooter.tsx` 从卡上的字段推身份：读绑定账号（`authBinding`、`resolveManagedAccountId`、`githubAccountId`）、`providerType`、`category`，调本地的官方卡 / Copilot / Codex 判断函数，自己找默认账号（`default_account_id`） | 这四个文件之外的组件（表单、切换、终端入口照常读卡上的字段）；按 `settingsConfig` 里的字段另起一套判断（这几个文件要读它取模型名、地址和凭据，没法整体禁掉） |
 | `tests/hooks/useUsageCacheBridge.test.tsx` | 事件没写进查询 hook 实际用的键（含默认账号的 `"default"` 那条） | 新形状没加同步分支 |
-| `tests/lib/quotaPolicyBoundary.test.ts` | 前端别处读“只手动查询额度”设置，或自己加复用窗口、强制刷新旁路；查询 hook 里不经 `useQuotaQuery` 直接调额度命令；`src/lib/api/` 里新加的额度封装没进额度命令名单，或没把 `trigger` 传给后端；用户点了才发的调用没带 `manual` | — |
+| `tests/lib/quotaPolicyBoundary.test.ts` | 前端别处读“只手动查询额度”设置，或自己加复用窗口、强制刷新旁路；查询 hook 里不经 `useQuotaQuery` / `quotaQuerySpec` 直接调额度命令；查询声明写在 `lib/query/` 之外、官方账号额度的声明交给了只由后端把关的 hook、登记表之外的地方发一次性的手动查询；`src/lib/api/` 里新加的额度封装没进额度命令名单，或没把 `trigger` 传给后端；用户点了才发的调用没带 `manual` | 把一份查询声明的 `queryFn` 拆出来自己调 |
 | `tests/lib/registeredCommands.test.ts` | 注册了没有前端调用方的命令，或前端调了没注册的命令 | — |
 | `tests/config/localeParity.test.ts` | 语言文件的键不齐；JSX 里直接写了中文 | 档名没登记进 `TIER_I18N_KEYS` |
 
-新增展示种类后记得在 `tests/components/quotaRegistry.test.tsx` 的用例表里补上它（种类和账号服务的清单取自 `backendConstants.json`，不用手写），并给 `source.rs` 的规则测试表加用例。前端卡片测试要画这种卡时，来源用 `tests/utils/quotaSource.ts` 的 `resolvedQuotaSource(appId, provider)` 从 `quotaSources.json` 取，不要在测试里模仿后端的规则；夹具里缺这张卡就加进 `quota_sources::cards()`。
+新增展示种类后记得在 `tests/components/quotaRegistry.test.tsx` 的用例表里补上它（种类和账号服务的清单取自 `backendConstants.json`，不用手写），并给 `source.rs` 的规则测试表加用例。前端卡片、用量弹窗测试要画这种卡时，用 `tests/utils/quotaSource.ts` 的 `seedResolvedCard(queryClient, appId, provider, runtime)` 把 `quotaSources.json` 里后端算好的身份和来源放进列表缓存（要断言某一项用 `resolvedCard`），不要在测试里模仿后端的规则；夹具里缺这张卡就加进 `quota_sources::cards()`。没绑账号、跟默认账号的卡用 `"signedIn"` 这份状态，授权中心账号的 mock 用夹具里的默认账号 id（`cx-default`、`gh-default`、`xai-default`、`agy-active`）。列表类测试的 msw 默认处理（`get_provider_cards`）对夹具里有的卡下发同一份，其余照普通第三方卡。
 
 ## 提交前检查
 
@@ -264,4 +268,4 @@ pnpm exec vitest run
 pnpm knip
 ```
 
-排查“托盘和主窗口显示的额度不一样”“这张卡为什么不查额度”：设置 → 数据 → 应用诊断日志 → “复制额度诊断信息”，得到“只手动查询额度”开没开、额度仓库里每个键的形状、成败、现在还展不展示、时间戳和失败类别，以及界面上显示着的各应用下每张卡解析到的来源（键、展示种类、是不是官方接口；账号与供应商 id 已打码）。日志级别调到 debug 时，刷新入口每次的决定（被策略拦下、复用快照、取了数、报错及类别）各记一行 `[Quota]`。
+排查“托盘和主窗口显示的额度不一样”“这张卡为什么不查额度”：设置 → 数据 → 应用诊断日志 → “复制额度诊断信息”，得到“只手动查询额度”开没开、额度仓库里每个键的形状、成败、现在还展不展示、时间戳和失败类别，以及界面上显示着的各应用下每张卡解析到的来源（键、展示种类、是不是官方接口；账号与供应商 id 已打码）。“这张卡为什么写的是这个账号 / 没有用量配置入口”看 `get_provider_cards` 返回里这张卡的 `identity`。日志级别调到 debug 时，刷新入口每次的决定（被策略拦下、复用快照、取了数、报错及类别）各记一行 `[Quota]`。

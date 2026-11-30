@@ -39,12 +39,15 @@ pub use refresh::{
     read, refresh, refresh_interactive, tray_max_age, QuotaRequest, QuotaTrigger, Refreshed,
     TRAY_HOVER_MAX_AGE,
 };
-#[cfg(test)]
-pub(crate) use source::is_official_card;
-pub use source::{resolve, QuotaDisplay, QuotaRuntime, QuotaSource, QuotaSourceSummary};
+pub use source::{
+    resolve, resolve_as_enabled, resolve_identified, QuotaDisplay, QuotaRuntime, QuotaSource,
+    QuotaSourceSummary,
+};
 #[cfg(test)]
 pub use store::QuotaShape;
 pub use store::{QuotaEntrySummary, QuotaRaw, QuotaStore};
+#[cfg(test)]
+pub(crate) use tests::production_part;
 
 #[cfg(test)]
 mod tests {
@@ -79,7 +82,7 @@ mod tests {
     /// 生产代码：把每个 `#[cfg(test)]` 和紧跟着的那一项（`mod … { … }`、函数、`use …;`、
     /// 结构体字段、枚举成员）抹成空白，其余原样留着——文件中间有一段测试代码，后面的生产
     /// 代码照样要查。换行保留，行号对得上原文件。
-    fn production_part(source: &str) -> String {
+    pub(crate) fn production_part(source: &str) -> String {
         let bytes = source.as_bytes();
         let mut out = String::with_capacity(source.len());
         let mut kept_from = 0;
@@ -456,7 +459,6 @@ mod tests {
             "只读仓库和账号表里存下的上一次结果，不取数",
         ),
         ("quota_store_snapshot", "诊断：只读仓库的摘要和来源解析"),
-        ("get_provider_quota_sources", "只做来源解析，不取数"),
         (
             "get_balance",
             "用量配置弹窗的「测试」：拿表单里还没保存的地址和 Key 试查，不属于哪张卡",

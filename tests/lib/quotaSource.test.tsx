@@ -2,20 +2,23 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { ManagedAuthStatus } from "@/lib/api";
+import { providersQueryOptions } from "@/lib/query/queries";
 import {
-  providerQuotaSourcesQueryOptions,
-  useProviderQuotaSource,
-  useQuotaSourcePending,
+  useProviderCardInfo,
   useQuotaSourceSync,
 } from "@/lib/query/quotaSource";
-import { isCopilotProxyCard } from "@/utils/providerCapabilities";
 import type { Provider } from "@/types";
 import { quotaCardPlanQuery } from "@/components/quota/quotaRegistry";
 import { server } from "../msw/server";
 import { createTestQueryClient } from "../utils/testQueryClient";
-import { quotaSource } from "../utils/quotaSource";
+import {
+  PLAIN_IDENTITY,
+  quotaSource,
+  resolvedCard,
+  seedProviderCard,
+} from "../utils/quotaSource";
 
 const wrapperFor =
   (client: ReturnType<typeof createTestQueryClient>) =>
@@ -114,64 +117,110 @@ describe("quotaCardPlanQuery", () => {
   });
 });
 
-describe("provider quota sources query", () => {
-  it("returns the card's source, and null for cards the backend does not list or query", async () => {
-    const copilot = quotaSource({ kind: "copilot", accountId: null });
+describe("provider cards arrive with the provider list", () => {
+  const bound: Provider = {
+    id: "claude-work",
+    name: "Claude Work",
+    category: "official",
+    settingsConfig: { env: {} },
+    meta: {
+      authBinding: {
+        source: "managed_account",
+        authProvider: "claude_official",
+        accountId: "work:org",
+      },
+    },
+  };
+
+  // 列表和后端对每张卡的判断是同一次读取、同一条缓存：卡片渲染时两者同时可用
+  it("stores each card's identity and quota source next to the list in one cache entry", async () => {
+    const resolved = resolvedCard("claude", bound);
     server.use(
-      http.post("http://tauri.local/get_provider_quota_sources", () =>
-        HttpResponse.json({ a: copilot, b: null }),
+      http.post("http://tauri.local/get_provider_cards", () =>
+        HttpResponse.json({ [bound.id]: { provider: bound, ...resolved } }),
       ),
     );
     const client = createTestQueryClient();
-    const wrapper = wrapperFor(client);
 
-    const { result: a } = renderHook(
-      () => useProviderQuotaSource("claude", "a"),
+    const data = await client.fetchQuery(providersQueryOptions("claude"));
+
+    expect(data.providers).toEqual({ [bound.id]: bound });
+    expect(data.cards).toEqual({ [bound.id]: resolved });
+    expect(resolved.identity).toMatchObject({
+      official: true,
+      kind: "claudeAccount",
+      account: { service: "claude", accountId: "work:org" },
+    });
+  });
+
+  it("gives a card what the backend resolved, and a plain card with no quota when the list has none", () => {
+    const client = createTestQueryClient();
+    const wrapper = wrapperFor(client);
+    const resolved = resolvedCard("claude", bound);
+    seedProviderCard(client, "claude", bound.id, resolved);
+
+    const { result } = renderHook(
+      () => useProviderCardInfo("claude", bound.id),
       { wrapper },
     );
-    expect(a.current).toBe(null);
-    await waitFor(() => expect(a.current).toEqual(copilot));
+    expect(result.current).toEqual(resolved);
 
-    for (const id of ["b", "missing"]) {
-      const { result } = renderHook(
-        () => useProviderQuotaSource("claude", id),
-        { wrapper },
-      );
-      expect(result.current).toBe(null);
+    for (const [app, id] of [
+      ["claude", "missing"],
+      ["codex", bound.id],
+    ] as const) {
+      const { result: other } = renderHook(() => useProviderCardInfo(app, id), {
+        wrapper,
+      });
+      expect(other.current).toEqual({
+        identity: PLAIN_IDENTITY,
+        quotaSource: null,
+        quotaTestSource: null,
+      });
     }
   });
 
-  it("is invalidated together with the provider list", async () => {
+  // 卡片只订阅列表的缓存：每张卡挂载都去重取一遍列表没有意义，列表由 useProvidersQuery 取
+  it("does not fetch the list on behalf of a card", async () => {
+    let calls = 0;
+    server.use(
+      http.post("http://tauri.local/get_provider_cards", () => {
+        calls += 1;
+        return HttpResponse.json({});
+      }),
+    );
     const client = createTestQueryClient();
-    const { queryKey } = providerQuotaSourcesQueryOptions("claude");
-    client.setQueryData(queryKey, {});
-
-    await client.invalidateQueries({
-      queryKey: ["providers", "claude"],
-      refetchType: "none",
+    renderHook(() => useProviderCardInfo("claude", "a"), {
+      wrapper: wrapperFor(client),
     });
-
-    expect(client.getQueryState(queryKey)?.isInvalidated).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(calls).toBe(0);
   });
 });
 
 describe("useQuotaSourceSync", () => {
   const setup = () => {
     const client = createTestQueryClient();
-    const sources = ["claude", "codex"].map(
-      (app) => providerQuotaSourcesQueryOptions(app as "claude").queryKey,
+    const lists = ["claude", "codex"].map(
+      (app) => providersQueryOptions(app as "claude").queryKey,
     );
-    for (const key of sources) client.setQueryData(key, {});
-    // 供应商列表本身不该跟着失效
-    client.setQueryData(["providers", "claude"], { providers: {} });
+    for (const key of lists) {
+      client.setQueryData(key, {
+        providers: {},
+        currentProviderId: "",
+        cards: {},
+      });
+    }
+    // 列表前缀下别的查询（模式、聚合名单）不跟着失效
+    client.setQueryData(["providers", "claude", "mode"], {});
     renderHook(() => useQuotaSourceSync(), { wrapper: wrapperFor(client) });
     const invalidated = () =>
-      sources.map((key) => client.getQueryState(key)?.isInvalidated);
+      lists.map((key) => client.getQueryState(key)?.isInvalidated);
     return { client, invalidated };
   };
   const statusKey = ["managed-auth-status", "codex_oauth"];
 
-  it("re-resolves every app's sources when the default account changes", async () => {
+  it("re-resolves every app's cards when the default account changes", async () => {
     const { client, invalidated } = setup();
 
     // 第一次读到账号状态不算变化
@@ -183,9 +232,9 @@ describe("useQuotaSourceSync", () => {
 
     client.setQueryData(statusKey, status(["a", "b"], "b"));
     await waitFor(() => expect(invalidated()).toEqual([true, true]));
-    expect(client.getQueryState(["providers", "claude"])?.isInvalidated).toBe(
-      false,
-    );
+    expect(
+      client.getQueryState(["providers", "claude", "mode"])?.isInvalidated,
+    ).toBe(false);
   });
 
   it("re-resolves when an account is added or removed", async () => {
@@ -195,113 +244,20 @@ describe("useQuotaSourceSync", () => {
     await waitFor(() => expect(invalidated()).toEqual([true, true]));
   });
 
+  // 后端解析身份时不碰钥匙串：agy 登着哪个号，要等界面读过一次状态它才知道
+  it("re-resolves on the first read of the agy login", async () => {
+    const { client, invalidated } = setup();
+    client.setQueryData(
+      ["managed-auth-status", "agy_oauth"],
+      status(["agy-1"], "agy-1"),
+    );
+    await waitFor(() => expect(invalidated()).toEqual([true, true]));
+  });
+
   it("ignores queries that have nothing to do with accounts", () => {
     const { client, invalidated } = setup();
     client.setQueryData(["settings"], { a: 1 });
     client.setQueryData(["settings"], { a: 2 });
     expect(invalidated()).toEqual([false, false]);
-  });
-});
-
-describe("quota sources that fail to load", () => {
-  const failing = () => {
-    let calls = 0;
-    server.use(
-      http.post("http://tauri.local/get_provider_quota_sources", () => {
-        calls += 1;
-        return HttpResponse.json("backend unavailable", { status: 500 });
-      }),
-    );
-    return () => calls;
-  };
-
-  it("retries a bounded number of times, then logs the failure once per app", async () => {
-    const calls = failing();
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const client = createTestQueryClient();
-      const { queryKey, retry } = providerQuotaSourcesQueryOptions("claude");
-      expect(retry).toBe(3);
-      // 重试间隔在测试里压到 0，次数照旧
-      client.setQueryDefaults(queryKey, { retryDelay: 0 });
-      renderHook(() => useQuotaSourceSync(), { wrapper: wrapperFor(client) });
-      const pending = renderHook(
-        () => ({
-          source: useProviderQuotaSource("claude", "a"),
-          pending: useQuotaSourcePending("claude", "a"),
-        }),
-        { wrapper: wrapperFor(client) },
-      );
-      await waitFor(() =>
-        expect(client.getQueryState(queryKey)?.status).toBe("error"),
-      );
-      expect(calls()).toBe(4);
-      expect(pending.result.current).toEqual({ source: null, pending: true });
-      const logged = () =>
-        error.mock.calls.filter((call) =>
-          String(call[0]).includes("quota sources for claude"),
-        );
-      expect(logged()).toHaveLength(1);
-
-      // 之后再失败不重复记
-      await client.refetchQueries({ queryKey }).catch(() => undefined);
-      await waitFor(() => expect(calls()).toBe(8));
-      expect(logged()).toHaveLength(1);
-
-      // 成功一次之后再失败，重新记
-      server.use(
-        http.post("http://tauri.local/get_provider_quota_sources", () =>
-          HttpResponse.json({ a: null }),
-        ),
-      );
-      await client.refetchQueries({ queryKey });
-      await waitFor(() =>
-        expect(pending.result.current).toEqual({
-          source: null,
-          pending: false,
-        }),
-      );
-      failing();
-      await client.refetchQueries({ queryKey }).catch(() => undefined);
-      await waitFor(() => expect(logged()).toHaveLength(2));
-    } finally {
-      error.mockRestore();
-    }
-  });
-
-  it("falls back to the card's own data for the Copilot check until the source arrives", () => {
-    const card = (meta: Provider["meta"]): Provider => ({
-      id: "p",
-      name: "P",
-      settingsConfig: {},
-      meta,
-    });
-    const byTemplate = card({
-      usage_script: {
-        enabled: true,
-        language: "javascript",
-        code: "",
-        templateType: "github_copilot",
-      },
-    });
-    const byType = card({ providerType: "github_copilot" });
-    const relay = card({});
-    const copilot = quotaSource({ kind: "copilot", accountId: null });
-    const script = quotaSource({ kind: "script", multiPlan: true });
-
-    // 来源没返回：按卡上存的认（和来源解析之前的首帧一致）
-    expect(isCopilotProxyCard("claude", byTemplate, undefined)).toBe(true);
-    expect(isCopilotProxyCard("claude", byType, undefined)).toBe(true);
-    expect(isCopilotProxyCard("claude", relay, undefined)).toBe(false);
-    // 来源返回后以来源为准
-    expect(isCopilotProxyCard("claude", relay, copilot)).toBe(true);
-    expect(isCopilotProxyCard("claude", byTemplate, copilot)).toBe(true);
-    expect(isCopilotProxyCard("claude", byTemplate, script)).toBe(false);
-    expect(isCopilotProxyCard("claude", byTemplate, null)).toBe(false);
-    // 声明了类型的卡不看来源
-    expect(isCopilotProxyCard("claude", byType, null)).toBe(true);
-    // Copilot CLI 自己的卡不是反代卡
-    expect(isCopilotProxyCard("copilot", byType, copilot)).toBe(false);
-    expect(isCopilotProxyCard("copilot", byTemplate, undefined)).toBe(false);
   });
 });

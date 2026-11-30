@@ -46,10 +46,7 @@ import { hermesApi } from "@/lib/api/hermes";
 import type { ProviderEditorSave } from "@/lib/api/providers";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
 import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
-import {
-  providerQuotaSourcesQueryOptions,
-  useQuotaSourceSync,
-} from "@/lib/query/quotaSource";
+import { useQuotaSourceSync } from "@/lib/query/quotaSource";
 import {
   useTrayAppPageSeen,
   useTrayNavigation,
@@ -381,10 +378,6 @@ function App() {
 
   useUsageCacheBridge();
   useQuotaSourceSync();
-  // 额度来源和供应商列表并行读：卡片出来时额度区已经知道该画什么，不晚一拍
-  useEffect(() => {
-    void queryClient.prefetchQuery(providerQuotaSourcesQueryOptions(activeApp));
-  }, [activeApp, queryClient]);
 
   useLayoutEffect(() => {
     if (currentView !== "providers") return;

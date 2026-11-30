@@ -6,7 +6,7 @@ import { ProviderCard } from "@/components/providers/ProviderCard";
 import type { ManagedAuthStatus } from "@/lib/api";
 import type { Provider } from "@/types";
 import { createTestQueryClient } from "../utils/testQueryClient";
-import { resolvedQuotaSource, seedQuotaSource } from "../utils/quotaSource";
+import { seedResolvedCard } from "../utils/quotaSource";
 
 const authGetStatus = vi.hoisted(() => vi.fn());
 const xaiQuotaFooterProps = vi.hoisted(() => vi.fn());
@@ -51,7 +51,8 @@ vi.mock("@/lib/query/failover", () => ({
   useProviderHealth: () => ({ data: undefined }),
 }));
 
-vi.mock("@/lib/query/queries", () => ({
+vi.mock("@/lib/query/queries", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/query/queries")>()),
   useUsageQuery: () => ({ data: undefined }),
 }));
 
@@ -130,12 +131,7 @@ function renderGrokCard(
   } = {},
 ) {
   const queryClient = createTestQueryClient();
-  seedQuotaSource(
-    queryClient,
-    "grokbuild",
-    provider.id,
-    resolvedQuotaSource("grokbuild", provider),
-  );
+  seedResolvedCard(queryClient, "grokbuild", provider);
   const boundId = provider.meta?.authBinding?.accountId;
   if (options.planName) {
     queryClient.setQueryData(

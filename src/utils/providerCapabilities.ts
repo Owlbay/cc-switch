@@ -1,13 +1,7 @@
 import type { AppId } from "@/lib/api";
 import type { Provider } from "@/types";
-import {
-  isOAuthProviderType,
-  PROVIDER_TYPES,
-  TEMPLATE_TYPES,
-} from "@/config/constants";
-import type { ProviderQuotaSource } from "@/lib/api/subscription";
-import { appHas } from "@/config/appSpecs";
-import { isCopilotByok, isCopilotOfficialCard } from "@/config/copilotConfig";
+import { isOAuthProviderType } from "@/config/constants";
+import { isCopilotOfficialCard } from "@/config/copilotConfig";
 import { resolveManagedAccountId } from "@/lib/authBinding";
 import {
   extractCodexBaseUrl,
@@ -92,8 +86,9 @@ export function resolveCodexOfficialIdentity(
 }
 
 /**
- * 官方账号卡（对应后端 `codex_direct::is_official`）：Codex 早期绑定托管账号的官方卡
- * 没有 category，按身份认。
+ * 官方账号卡（路由、切换的口径，对应后端 `provider_identity::is_official_account`）：
+ * Codex 早期绑定托管账号的官方卡没有 category，按身份认。卡片上「是不是官方卡」是另一个
+ * 口径，由后端随卡片身份下发（`CardIdentity.official`），这里不判断。
  */
 export function isOfficialAccount(
   appId: AppId,
@@ -110,56 +105,6 @@ export function isOfficialAccount(
   return (
     provider.category === "official" ||
     resolveCodexOfficialIdentity(appId, provider) !== null
-  );
-}
-
-const blankSetting = (value: unknown): boolean =>
-  !value || (typeof value === "string" && value.trim() === "");
-
-/**
- * 官方卡：直连官方、用客户端自己的登录或授权中心的官方账号，没有自定义地址 / API Key。
- * 和后端来源解析的 `is_official_card`（`services/quota/source.rs`）是同一个口径：卡片据此
- * 决定显示官方额度还是脚本额度。两边对 `tests/config/quotaSources.json` 里每张卡的结果由
- * `tests/utils/officialCard.test.ts` 逐张比对。和 {@link isOfficialAccount} 不完全相同。
- *
- * Grok Build 等其余应用不做配置启发式，只认 `category === "official"`：官方态在后端是
- * TOML 解析，这里无法忠实镜像，误判会让用量配置弹窗丢弃已保存的非官方脚本。
- */
-export function isOfficialCard(
-  provider: Pick<Provider, "id" | "category" | "meta" | "settingsConfig">,
-  appId: AppId,
-): boolean {
-  if (appId === "kimi") return isOfficialAccount(appId, provider);
-  if (provider.category === "official") return true;
-  if (appId === "copilot") return !isCopilotByok(provider.settingsConfig);
-
-  const config = provider.settingsConfig as Record<string, any>;
-  if (appId === "claude") return blankSetting(config?.env?.ANTHROPIC_BASE_URL);
-  if (appId === "codex") {
-    // 没有 API Key、也没有 bearer token：用 Codex CLI 自带的登录
-    const bearerToken =
-      typeof config?.config === "string"
-        ? extractCodexExperimentalBearerToken(config.config)
-        : undefined;
-    return !bearerToken && blankSetting(config?.auth?.OPENAI_API_KEY);
-  }
-  if (appId === "gemini" || appId === "agy") {
-    // 没有 GEMINI_API_KEY 也没有 GOOGLE_GEMINI_BASE_URL：Google 登录
-    return (
-      blankSetting(config?.env?.GEMINI_API_KEY) &&
-      blankSetting(config?.env?.GOOGLE_GEMINI_BASE_URL)
-    );
-  }
-  return false;
-}
-
-/** 这张卡能配官方订阅额度：应用有官方订阅额度，卡又是官方卡。 */
-export function isOfficialSubscriptionCard(
-  provider: Pick<Provider, "id" | "category" | "meta" | "settingsConfig">,
-  appId: AppId,
-): boolean {
-  return (
-    appHas(appId, "officialSubscription") && isOfficialCard(provider, appId)
   );
 }
 
@@ -275,26 +220,4 @@ export function providerNeedsRouting(
   }
 
   return false;
-}
-
-/**
- * 这张卡是不是 Copilot 反代卡（副标题写 GitHub 账号、没有「配置用量查询」入口）。
- * 声明了类型的卡直接认；只靠用量模板认的卡，额度来源返回后以后端解析的结果为准，
- * 来源还没返回（首帧，或来源查询一直失败）时先按卡上存的模板认。
- *
- * `source`：`undefined` 表示来源还没返回，`null` 表示后端说这张卡不查额度。
- */
-export function isCopilotProxyCard(
-  appId: AppId,
-  provider: Provider,
-  source: ProviderQuotaSource | null | undefined,
-): boolean {
-  if (appId === "copilot") return false;
-  if (provider.meta?.providerType === PROVIDER_TYPES.GITHUB_COPILOT) {
-    return true;
-  }
-  if (source !== undefined) return source?.display.kind === "copilot";
-  return (
-    provider.meta?.usage_script?.templateType === TEMPLATE_TYPES.GITHUB_COPILOT
-  );
 }

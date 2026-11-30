@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ProviderCard } from "@/components/providers/ProviderCard";
 import type { Provider } from "@/types";
 import { createTestQueryClient } from "../utils/testQueryClient";
-import { resolvedQuotaSource, seedQuotaSource } from "../utils/quotaSource";
+import { seedResolvedCard } from "../utils/quotaSource";
 
 const claudeQuotaProps = vi.hoisted(() => vi.fn());
 const getClaudeDefaultPlan = vi.hoisted(() => vi.fn());
@@ -44,7 +44,8 @@ vi.mock("@/components/providers/forms/ClaudeOfficialSection", () => ({
 vi.mock("@/lib/query/failover", () => ({
   useProviderHealth: () => ({ data: undefined }),
 }));
-vi.mock("@/lib/query/queries", () => ({
+vi.mock("@/lib/query/queries", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/query/queries")>()),
   useUsageQuery: () => ({ data: undefined }),
 }));
 
@@ -74,12 +75,7 @@ const officialUsage = (enabled: boolean): Provider["meta"] => ({
 
 function renderCard(provider: Provider, isCurrent = false) {
   const queryClient = createTestQueryClient();
-  seedQuotaSource(
-    queryClient,
-    "claude",
-    provider.id,
-    resolvedQuotaSource("claude", provider),
-  );
+  seedResolvedCard(queryClient, "claude", provider);
   return render(
     <QueryClientProvider client={queryClient}>
       <ProviderCard

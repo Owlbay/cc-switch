@@ -6,7 +6,7 @@ import { ProviderCard } from "@/components/providers/ProviderCard";
 import type { ManagedAuthStatus } from "@/lib/api";
 import type { Provider } from "@/types";
 import { createTestQueryClient } from "../utils/testQueryClient";
-import { resolvedQuotaSource, seedQuotaSource } from "../utils/quotaSource";
+import { seedResolvedCard } from "../utils/quotaSource";
 
 const quotaQuery = vi.hoisted(() => vi.fn());
 
@@ -97,12 +97,7 @@ function renderCard(
   queryClient.setQueryData(["managed-auth-status", "codebuddy_oauth"], status);
   // 额度来源取后端对这张卡解析出的那份：官方登录卡的额度属于卡上绑定的 CodeBuddy 账号；
   // 模型卡没开用量脚本，不查
-  seedQuotaSource(
-    queryClient,
-    "codebuddy",
-    provider.id,
-    resolvedQuotaSource("codebuddy", provider),
-  );
+  seedResolvedCard(queryClient, "codebuddy", provider);
   return render(
     <QueryClientProvider client={queryClient}>
       <ProviderCard

@@ -500,6 +500,38 @@
       "copilot",
       "codebuddy",
       "workbuddy"
+    ],
+    "cardKinds": [
+      "plain",
+      "copilotCliOfficial",
+      "copilotProxy",
+      "codexNativeLogin",
+      "codexAccount",
+      "codexOAuth",
+      "grokAccount",
+      "xaiOAuth",
+      "workbuddyOfficial",
+      "codebuddyOfficial",
+      "kimiOfficial",
+      "claudeAccount",
+      "agyOfficial"
+    ],
+    "accountBindings": [
+      "explicit",
+      "followsDefault",
+      "followsClientLogin"
+    ],
+    "accountUnresolvedReasons": [
+      "notBound",
+      "noDefaultAccount",
+      "clientNotSignedIn",
+      "clientAccountNotInAuthCenter",
+      "clientLoginUnknown"
+    ],
+    "usageTemplates": [
+      "copilot",
+      "officialSubscription",
+      "script"
     ]
   }
 }

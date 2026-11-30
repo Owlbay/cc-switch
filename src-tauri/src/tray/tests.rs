@@ -1443,13 +1443,14 @@ fn xai_oauth_card_tray_quota_reads_its_account_cache() {
 #[test]
 fn grok_official_card_hint_shows_only_its_bound_account() {
     let accounts = TrayAccountLabels {
-        xai: ManagedAccountLabels::from_parts((
-            HashMap::from([
-                ("xai-default".to_string(), "default@x.ai".to_string()),
-                ("user-1".to_string(), "bound@x.ai".to_string()),
-            ]),
-            Some("xai-default".to_string()),
-        )),
+        xai: HashMap::from([
+            ("xai-default".to_string(), "default@x.ai".to_string()),
+            ("user-1".to_string(), "bound@x.ai".to_string()),
+        ]),
+        quota: QuotaRuntime {
+            xai_default_account: Some("xai-default".to_string()),
+            ..Default::default()
+        },
         ..Default::default()
     };
     let with_site = |mut provider: Provider| {
@@ -1511,30 +1512,27 @@ fn claude_bound_card_hint_shows_account_unless_noted() {
 #[test]
 fn managed_oauth_card_hints_show_account_instead_of_website() {
     let accounts = TrayAccountLabels {
-        codex: ManagedAccountLabels::from_parts((
-            HashMap::from([
-                (
-                    "codex-default".to_string(),
-                    "default@openai.test".to_string(),
-                ),
-                ("codex-work".to_string(), "work@openai.test".to_string()),
-            ]),
-            Some("codex-default".to_string()),
-        )),
-        copilot: ManagedAccountLabels::from_parts((
-            HashMap::from([
-                ("gh-1".to_string(), "octocat".to_string()),
-                ("gh-2".to_string(), "hubot".to_string()),
-            ]),
-            Some("gh-1".to_string()),
-        )),
-        xai: ManagedAccountLabels::from_parts((
-            HashMap::from([
-                ("xai-1".to_string(), "grok@x.ai".to_string()),
-                ("xai-2".to_string(), "work@x.ai".to_string()),
-            ]),
-            Some("xai-1".to_string()),
-        )),
+        codex: HashMap::from([
+            (
+                "codex-default".to_string(),
+                "default@openai.test".to_string(),
+            ),
+            ("codex-work".to_string(), "work@openai.test".to_string()),
+        ]),
+        copilot: HashMap::from([
+            ("gh-1".to_string(), "octocat".to_string()),
+            ("gh-2".to_string(), "hubot".to_string()),
+        ]),
+        xai: HashMap::from([
+            ("xai-1".to_string(), "grok@x.ai".to_string()),
+            ("xai-2".to_string(), "work@x.ai".to_string()),
+        ]),
+        quota: QuotaRuntime {
+            codex_default_account: Some("codex-default".to_string()),
+            copilot_default_account: Some("gh-1".to_string()),
+            xai_default_account: Some("xai-1".to_string()),
+            ..Default::default()
+        },
         ..Default::default()
     };
 
@@ -1768,13 +1766,25 @@ fn tray_account_labels_load_from_disk_reads_all_managed_stores() {
     .unwrap();
 
     let loaded = TrayAccountLabels::load_from_disk(dir.path());
-    assert_eq!(loaded.codex.resolve(None, true), Some("alice@openai.test"));
+    let default_label = |labels: &HashMap<String, String>, default: &Option<String>| {
+        labels.get(default.as_deref()?).cloned()
+    };
     assert_eq!(
-        loaded.codex.resolve(Some("cx-2"), false),
+        default_label(&loaded.codex, &loaded.quota.codex_default_account).as_deref(),
+        Some("alice@openai.test")
+    );
+    assert_eq!(
+        loaded.codex.get("cx-2").map(String::as_str),
         Some("ChatGPT (ws-2)")
     );
-    assert_eq!(loaded.copilot.resolve(None, true), Some("octocat"));
-    assert_eq!(loaded.xai.resolve(None, true), Some("grok@x.ai"));
+    assert_eq!(
+        default_label(&loaded.copilot, &loaded.quota.copilot_default_account).as_deref(),
+        Some("octocat")
+    );
+    assert_eq!(
+        default_label(&loaded.xai, &loaded.quota.xai_default_account).as_deref(),
+        Some("grok@x.ai")
+    );
 }
 
 #[test]
@@ -3066,5 +3076,95 @@ fn indicator_update_skips_initial_default_tooltip_and_tracks_problem_transitions
     assert_eq!(
         plan_indicator_update(&mut mac_applied, true, String::new(), false),
         (true, false)
+    );
+}
+
+/// 账号标签读的是卡片的身份（`provider_identity::identify`），和主界面卡片副标题同一份。
+/// 这几种卡最容易两边各说各的。
+#[test]
+fn account_hints_follow_the_card_identity() {
+    let accounts = TrayAccountLabels {
+        claude: HashMap::from([("acct-1".to_string(), "me@example.com".to_string())]),
+        copilot: HashMap::from([("gh-1".to_string(), "octocat".to_string())]),
+        xai: HashMap::from([("xai-1".to_string(), "grok@x.ai".to_string())]),
+        agy: HashMap::from([("agy-1".to_string(), "me@gmail.test".to_string())]),
+        quota: QuotaRuntime {
+            copilot_default_account: Some("gh-1".to_string()),
+            agy_current_account: Some("agy-1".to_string()),
+            agy_can_switch: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let card = |value: serde_json::Value| -> Provider { serde_json::from_value(value).unwrap() };
+
+    // 只按旧地址认出的卡（没写 providerType、没有 Copilot 用量模板）：卡片写网址，托盘也写
+    let legacy_url = card(serde_json::json!({
+        "id": "legacy-copilot",
+        "name": "Copilot",
+        "websiteUrl": "https://github.com/features/copilot",
+        "settingsConfig": { "env": { "ANTHROPIC_BASE_URL": "https://api.githubcopilot.com" } },
+    }));
+    assert_eq!(
+        provider_hint(&AppType::Claude, &legacy_url, &accounts).as_deref(),
+        Some("github.com")
+    );
+
+    // 没绑号的 Antigravity 官方卡跟 agy 当前登录：读到过登着谁就写它
+    assert_eq!(
+        provider_hint(&AppType::Agy, &agy_official_provider(None, None), &accounts).as_deref(),
+        Some("me@gmail.test")
+    );
+
+    // 没写 category、也没有自定义地址的 Claude 卡是官方卡：绑的号照写
+    let claude_no_category = card(serde_json::json!({
+        "id": "claude-bound",
+        "name": "Claude",
+        "websiteUrl": "https://www.anthropic.com",
+        "settingsConfig": { "env": {} },
+        "meta": { "authBinding": {
+            "source": "managed_account",
+            "authProvider": "claude_official",
+            "accountId": "acct-1"
+        } },
+    }));
+    assert_eq!(
+        provider_hint(&AppType::Claude, &claude_no_category, &accounts).as_deref(),
+        Some("me@example.com")
+    );
+
+    // 用量模板还留着 Copilot 的 xAI OAuth 旧卡：先写 GitHub 账号，读不到时退到 xAI 账号
+    let stale_template = card(serde_json::json!({
+        "id": "claude-xai",
+        "name": "xAI (Grok)",
+        "websiteUrl": "https://x.ai/grok",
+        "settingsConfig": { "env": { "ANTHROPIC_BASE_URL": "https://relay.example" } },
+        "meta": {
+            "providerType": "xai_oauth",
+            "authBinding": {
+                "source": "managed_account",
+                "authProvider": "xai_oauth",
+                "accountId": "xai-1"
+            },
+            "usage_script": {
+                "enabled": true,
+                "language": "javascript",
+                "code": "",
+                "templateType": "github_copilot"
+            }
+        },
+    }));
+    assert_eq!(
+        provider_hint(&AppType::Claude, &stale_template, &accounts).as_deref(),
+        Some("octocat")
+    );
+    let no_github = TrayAccountLabels {
+        copilot: HashMap::new(),
+        quota: QuotaRuntime::default(),
+        ..accounts
+    };
+    assert_eq!(
+        provider_hint(&AppType::Claude, &stale_template, &no_github).as_deref(),
+        Some("grok@x.ai")
     );
 }

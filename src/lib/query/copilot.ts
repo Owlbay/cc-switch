@@ -8,6 +8,7 @@ import type { QuotaTier } from "@/types/subscription";
 import {
   autoRefetchOptions,
   QUOTA_STALE_AFTER_MS,
+  quotaQuerySpec,
   useQuotaQuery,
 } from "./quotaPolicy";
 
@@ -112,6 +113,18 @@ export function copilotQuotaFromUsage(
   };
 }
 
+/** 一个 GitHub 账号的 Copilot 额度是哪条查询；`null` 是授权中心的默认账号。 */
+export const copilotQuotaQuery = (accountId: string | null) =>
+  quotaQuerySpec<CopilotQuota>({
+    queryKey: copilotQuotaKey(accountId),
+    queryFn: async (trigger) => {
+      const usage = accountId
+        ? await copilotGetUsageForAccount(accountId, trigger)
+        : await copilotGetUsage(trigger);
+      return copilotQuotaFromUsage(usage, Date.now());
+    },
+  });
+
 export interface UseCopilotQuotaOptions {
   enabled?: boolean;
   /** 是否定时重查、窗口聚焦时重取 */
@@ -135,13 +148,7 @@ export function useCopilotQuota(
     autoQueryIntervalMinutes = 0,
   } = options;
   return useQuotaQuery<CopilotQuota>({
-    queryKey: copilotQuotaKey(accountId),
-    queryFn: async (trigger): Promise<CopilotQuota> => {
-      const usage = accountId
-        ? await copilotGetUsageForAccount(accountId, trigger)
-        : await copilotGetUsage(trigger);
-      return copilotQuotaFromUsage(usage, Date.now());
-    },
+    ...copilotQuotaQuery(accountId),
     enabled,
     ...autoRefetchOptions(autoQuery, autoQueryIntervalMinutes),
     staleTime: QUOTA_STALE_AFTER_MS,

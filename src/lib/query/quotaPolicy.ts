@@ -1,6 +1,7 @@
 import {
   hashKey,
   useQuery,
+  type QueryClient,
   type QueryKey,
   type UseQueryOptions,
   type UseQueryResult,
@@ -107,6 +108,42 @@ export async function refreshQuotaManually<T>(
 
 function triggerFor(queryKey: QueryKey): QuotaTrigger {
   return manualRefreshes.has(hashKey(queryKey)) ? "manual" : "auto";
+}
+
+/**
+ * 一条额度查询是什么：缓存键，和带着 `trigger` 的取数函数。查询 hook 和用户点的一次性
+ * 查询（用量配置弹窗的「测试」）用同一份，键和命令不会各写各的。
+ */
+export interface QuotaQuerySpec<TData> {
+  queryKey: QueryKey;
+  /** 发请求；`trigger` 原样交给后端的额度命令 */
+  queryFn: (trigger: QuotaTrigger) => Promise<TData>;
+}
+
+/**
+ * 声明一条额度查询。它只是把键和取数函数放在一起，请求由 {@link useQuotaQuery} /
+ * {@link useBackendGatedQuotaQuery}（自动）或 {@link fetchQuotaManually}（用户点的）发出。
+ */
+export const quotaQuerySpec = <TData>(
+  spec: QuotaQuerySpec<TData>,
+): QuotaQuerySpec<TData> => spec;
+
+/**
+ * 用户点的一次查询，不经挂载着的 hook（用量配置弹窗的「测试」）：按 `manual` 发请求，
+ * 结果写进这条查询的缓存，卡片上读同一条缓存的额度区跟着更新。失败照常抛出。
+ */
+export function fetchQuotaManually<TData>(
+  queryClient: QueryClient,
+  spec: QuotaQuerySpec<TData>,
+): Promise<TData> {
+  return refreshQuotaManually([spec.queryKey], () =>
+    queryClient.fetchQuery<TData, Error, TData, QueryKey>({
+      queryKey: spec.queryKey,
+      queryFn: () => spec.queryFn(triggerFor(spec.queryKey)),
+      staleTime: 0,
+      retry: false,
+    }),
+  );
 }
 
 export type QuotaQueryOptions<TData> = Omit<

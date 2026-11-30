@@ -1,14 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
-import { delay, http, HttpResponse } from "msw";
+import { act, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ProviderCard } from "@/components/providers/ProviderCard";
 import type { ProviderQuotaSource, QuotaDisplay } from "@/lib/api/subscription";
 import type { AppId } from "@/lib/api/types";
 import type { Provider } from "@/types";
-import { server } from "../msw/server";
 import { createTestQueryClient } from "../utils/testQueryClient";
 import { footerProps } from "../utils/quotaFooterMock";
 import { quotaSource, seedQuotaSource } from "../utils/quotaSource";
@@ -20,7 +18,8 @@ vi.mock("@/components/ProviderIcon", () => ({ ProviderIcon: () => null }));
 vi.mock("@/lib/query/failover", () => ({
   useProviderHealth: () => ({ data: undefined }),
 }));
-vi.mock("@/lib/query/queries", () => ({
+vi.mock("@/lib/query/queries", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/query/queries")>()),
   useUsageQuery: () => ({ data: undefined }),
 }));
 
@@ -75,30 +74,26 @@ function renderCard(
       />
     </QueryClientProvider>,
   );
+  return queryClient;
 }
 
 describe("ProviderCard draws the quota source resolved by the backend", () => {
-  it("shows no quota area until the source has arrived, then the resolved one", async () => {
-    let release: () => void = () => {};
-    const released = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    server.use(
-      http.post("http://tauri.local/get_provider_quota_sources", async () => {
-        await released;
-        return HttpResponse.json({
-          relay: quotaSource({ kind: "copilot", accountId: null }),
-        });
-      }),
-    );
-
-    renderCard();
-    await delay(20);
-    // 卡上明明开着用量脚本，来源没到之前也不先画脚本额度
+  // 身份和额度来源随供应商列表一起到：列表里还没有这张卡时（应用里不会出现，卡片就是照
+  // 列表画的）不凭卡上的字段先画点什么，到了再按后端说的画
+  it("shows no quota area for a card the list has not delivered, then the resolved one", async () => {
+    const queryClient = renderCard();
+    // 卡上明明开着用量脚本，也不先画脚本额度
     expect(screen.queryByTestId("quota-footer")).not.toBeInTheDocument();
     expect(footerProps).not.toHaveBeenCalled();
 
-    release();
+    act(() => {
+      seedQuotaSource(
+        queryClient,
+        "claude",
+        scriptedRelay.id,
+        quotaSource({ kind: "copilot", accountId: null }),
+      );
+    });
     expect(await screen.findByTestId("quota-footer")).toHaveTextContent(
       "copilot",
     );
@@ -189,7 +184,89 @@ describe("ProviderCard does not decide the quota source itself", () => {
     expect(source).not.toMatch(pattern);
   });
 
-  it("asks the backend-resolved source instead", () => {
-    expect(source).toContain("useProviderQuotaSource(appId, provider.id)");
+  it("asks the backend-resolved card instead", () => {
+    expect(source).toContain("useProviderCardInfo(appId, provider.id)");
+  });
+});
+
+// 这张卡是谁的（是不是官方卡、绑了哪个号、是不是 Copilot / OAuth 卡、跟不跟默认账号）只在
+// 后端判断（`provider_identity.rs`），随列表下发。卡片、账号副标题、用量配置弹窗、Copilot
+// CLI 额度区再从卡上的字段推一遍，就又是一份会和后端、托盘走岔的身份判断。
+describe("card components do not infer the card's identity from provider fields", () => {
+  const files = [
+    "providers/ProviderCard.tsx",
+    "providers/ProviderCardAccountLines.tsx",
+    "UsageScriptModal.tsx",
+    "CopilotCliQuotaFooter.tsx",
+  ].map(
+    (name) =>
+      [
+        name,
+        fs.readFileSync(
+          path.resolve(__dirname, "../../src/components", name),
+          "utf8",
+        ),
+      ] as const,
+  );
+  const patterns: [string, RegExp][] = [
+    [
+      "the account bound on the card",
+      /authBinding|resolveManagedAccountId|githubAccountId/,
+    ],
+    ["the declared provider type", /providerType|PROVIDER_TYPES/],
+    ["the card's category", /\.category\b/],
+    [
+      "a local official / Copilot / Codex identity check",
+      /\b(isOfficialCard|isOfficialSubscriptionCard|isOfficialAccount|isCopilotProxyCard|isCopilotByok|isCopilotOfficialCard|resolveCodexOfficialIdentity|isWorkBuddyOfficial|boundWorkBuddyAccountId)\b/,
+    ],
+    ["whether this platform can switch the agy login", /canSwitchAgyAccount/],
+    [
+      "the Auth Center default account (which account a card follows)",
+      /default_account_id/,
+    ],
+    [
+      "an app-capability check for official quota",
+      /appHas\([^)]*"officialSubscription"\)/,
+    ],
+  ];
+
+  it.each(
+    files.flatMap(([name, text]) =>
+      patterns.map(([what, pattern]) => [name, what, pattern, text] as const),
+    ),
+  )("%s never reads %s", (_, __, pattern, text) => {
+    expect(text).not.toMatch(pattern);
+  });
+
+  it("the patterns catch the checks that used to live in these files", () => {
+    const caught = [
+      'resolveManagedAccountId(provider.meta, "claude_official")?.trim()',
+      "provider.meta?.providerType === PROVIDER_TYPES.XAI_OAUTH",
+      'appId === "codebuddy" && provider.category === "official"',
+      "const isOfficial = isOfficialCard(provider, appId);",
+      'appId === "copilot" && !isCopilotByok(provider.settingsConfig)',
+      'appId === "agy" && isOfficial && canSwitchAgyAccount()',
+      "item.id === (accountId ?? data?.default_account_id)",
+      'isOfficial && appHas(appId, "officialSubscription")',
+    ];
+    for (const line of caught) {
+      expect(
+        patterns.some(([, pattern]) => pattern.test(line)),
+        line,
+      ).toBe(true);
+    }
+    const allowed = [
+      "const { identity, quotaSource } = useProviderCardInfo(appId, provider.id);",
+      "provider.meta?.liveConfigManaged !== true",
+      "const savedScript = provider.meta?.usage_script;",
+      'cardAccount.binding === "explicit" && isSuccess',
+      "data?.accounts.find((item) => item.id === accountId)",
+    ];
+    for (const line of allowed) {
+      expect(
+        patterns.some(([, pattern]) => pattern.test(line)),
+        line,
+      ).toBe(false);
+    }
   });
 });

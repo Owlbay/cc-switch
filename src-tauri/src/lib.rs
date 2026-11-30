@@ -51,6 +51,7 @@ mod pi_config;
 mod prompt;
 mod prompt_files;
 mod provider;
+mod provider_identity;
 mod provider_kind;
 mod proxy;
 mod services;
@@ -1646,7 +1647,7 @@ pub fn run() {
             commands::clear_claude_onboarding_skip,
             // Claude MCP management
             // usage query
-            commands::get_provider_quota_sources,
+            commands::get_provider_cards,
             commands::queryProviderUsage,
             commands::testUsageScript,
             // subscription quota
@@ -1963,7 +1964,6 @@ pub fn run() {
             commands::copilot_get_models_for_account,
             commands::copilot_get_usage,
             commands::copilot_get_usage_for_account,
-            commands::copilot_cli_signed_in_account,
             // Copilot CLI model sync to VS Code
             commands::get_copilot_vscode_targets,
             commands::get_copilot_vscode_sync_status,

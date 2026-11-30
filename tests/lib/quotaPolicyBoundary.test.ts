@@ -106,7 +106,6 @@ const QUOTA_FETCH_COMMANDS: Record<string, QuotaGate> = {
 const NOT_QUOTA_FETCH: Record<string, string> = {
   agy_account_last_quota: "只读后端存下的上一次结果，不取数",
   quota_store_snapshot: "诊断信息",
-  get_provider_quota_sources: "来源解析，不取数",
   get_balance:
     "用量配置弹窗的「测试」：拿表单里的地址和 Key 试查，用户点了才发",
   get_coding_plan_quota: "同上，试查 Coding Plan",
@@ -223,10 +222,14 @@ function quotaFetchers(): Map<string, QuotaGate> {
   return fetchers;
 }
 
-/** 这种把关方式的额度取数可以写在哪个查询 hook 里面。 */
+/**
+ * 这种把关方式的额度取数可以写在哪个查询 hook 里面。`quotaQuerySpec` 只是把键和取数函数
+ * 放在一起的声明（查询 hook 和用户点的「测试」共用），请求仍由下面的 hook 或
+ * `fetchQuotaManually` 发出；声明给了哪个 hook，见后面单独的那条测试。
+ */
 const GATING_HOOKS: Record<QuotaGate, string[]> = {
-  both: ["useQuotaQuery"],
-  backend: ["useQuotaQuery", "useBackendGatedQuotaQuery"],
+  both: ["useQuotaQuery", "quotaQuerySpec"],
+  backend: ["useQuotaQuery", "useBackendGatedQuotaQuery", "quotaQuerySpec"],
 };
 
 /** 这段源码里不在该用的查询 hook 调用之内的额度取数调用。 */
@@ -391,6 +394,34 @@ describe("quota refresh policy lives in quotaPolicy.ts and the backend", () => {
       .filter(issuesQueries)
       .flatMap(({ name, text }) => ungatedQuotaFetches(name, text, fetchers));
     expect(violations).toEqual([]);
+  });
+
+  // 额度查询的声明（`quotaQuerySpec`）只在 `lib/query/` 里写，只交给会把关的地方：查询 hook
+  // 自动发，`fetchQuotaManually` 替用户点的那一次发。官方账号额度的声明不能交给只由后端
+  // 把关的 `useBackendGatedQuotaQuery`——只有脚本额度那一条走它。
+  it("quota query specs are declared in lib/query and only the script one is backend-gated", () => {
+    expect(
+      filesMatching(
+        /\bquotaQuerySpec\(/,
+        [POLICY],
+        (name) => !name.startsWith("lib/query/"),
+      ),
+    ).toEqual([]);
+    expect(filesMatching(/\buseBackendGatedQuotaQuery\b/, [POLICY])).toEqual([
+      "lib/query/queries.ts",
+    ]);
+    const queries = files.find(({ name }) => name === "lib/query/queries.ts");
+    expect(
+      [
+        ...(queries?.text ?? "").matchAll(
+          /useBackendGatedQuotaQuery[^(]*\(\{\s*\.\.\.(\w+)\(/g,
+        ),
+      ].map((match) => match[1]),
+    ).toEqual(["scriptUsageQuery"]);
+    // 一次性的手动查询只有额度登记表的「测试」在发
+    expect(filesMatching(/\bfetchQuotaManually\(/, [POLICY])).toEqual([
+      "components/quota/quotaRegistry.tsx",
+    ]);
   });
 
   // 「测试」这类用户点了才发的调用不在上面那条的范围里，但经后端刷新入口的命令是带着

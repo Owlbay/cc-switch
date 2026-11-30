@@ -5,69 +5,59 @@ import {
   type QueryClient,
   type QueryKey,
 } from "@tanstack/react-query";
-import {
-  subscriptionApi,
-  type ProviderQuotaSource,
-  type ProviderQuotaSources,
-} from "@/lib/api/subscription";
+import type { CardIdentity, ProviderCardInfo } from "@/lib/api/providers";
 import type { AppId } from "@/lib/api/types";
 import type { ManagedAuthStatus } from "@/lib/api/auth";
-
-const QUOTA_SOURCES = "quotaSources";
-/** 额度来源查询失败后自动重试的次数上限。 */
-const QUOTA_SOURCES_RETRIES = 3;
+import { providersQueryOptions } from "./queries";
 
 /**
- * 一个应用下每张卡的额度来源。放在 ["providers", appId] 前缀下：增删改供应商、换绑账号、
- * 切换时随列表一起失效；授权中心的账号变化由 `useQuotaSourceSync` 另外失效。
+ * 列表里没有这张卡时的身份（不在应用里出现：卡片都是从同一份列表画的）：照普通第三方卡，
+ * 不写账号、不查额度。
  */
-export const providerQuotaSourcesQueryOptions = (appId: AppId) => ({
-  queryKey: ["providers", appId, QUOTA_SOURCES] as const,
-  queryFn: (): Promise<ProviderQuotaSources> =>
-    subscriptionApi.getProviderQuotaSources(appId),
-  staleTime: 30_000,
-  // 和供应商列表一样一直留在缓存里：切回这个应用时额度区和卡片同一帧出现
-  gcTime: Infinity,
-  // 来源没到，整页卡片都没有额度区：失败了多试几次（间隔递增），再不行由
-  // `useQuotaSourceSync` 在控制台记一次
-  retry: QUOTA_SOURCES_RETRIES,
-});
+const UNKNOWN_IDENTITY: CardIdentity = {
+  official: false,
+  kind: "plain",
+  account: null,
+  subtitleFallback: null,
+  usage: { configurable: true, defaultEnabled: false, templates: "script" },
+};
+
+const UNKNOWN_CARD: ProviderCardInfo = {
+  identity: UNKNOWN_IDENTITY,
+  quotaSource: null,
+  quotaTestSource: null,
+};
 
 /**
- * 这张卡的额度来源，后端解析好的：额度区按哪种方式展示、套餐读哪份缓存都看它（见额度登记表）。
- * 还没查到、或这张卡不查额度时为 null（额度区不显示）。
+ * 后端对这张卡的判断：身份（是不是官方卡、用哪个账号、按哪种卡画、用量配置入口和默认
+ * 开关）和额度来源。和供应商列表是同一份缓存（`["providers", appId]`），列表在，它就在；
+ * 增删改供应商、换绑账号、切换时随列表一起重取，重取期间继续用上一份。
  */
-export function useProviderQuotaSource(
+export function useProviderCardInfo(
   appId: AppId,
   providerId: string,
-): ProviderQuotaSource | null {
+): ProviderCardInfo {
   const { data } = useQuery({
-    ...providerQuotaSourcesQueryOptions(appId),
-    select: (sources) => sources[providerId] ?? null,
+    ...providersQueryOptions(appId),
+    // 只读这条缓存：列表由 `useProvidersQuery` 取，卡片自己不发请求（每张卡挂载都重取
+    // 一遍没有意义）。停用的 observer 照样收到缓存的更新
+    enabled: false,
+    select: (list) => list.cards[providerId],
   });
-  return data ?? null;
+  return data ?? UNKNOWN_CARD;
 }
 
-/**
- * 这张卡的额度来源还没返回：首次加载中，或来源查询一直失败。这期间卡片上依赖来源的判断
- * 先按卡自身的信息回退（见 `isCopilotProxyCard`）。
- */
-export function useQuotaSourcePending(appId: AppId, providerId: string) {
-  const { data: resolved } = useQuery({
-    ...providerQuotaSourcesQueryOptions(appId),
-    select: (sources) => providerId in sources,
-  });
-  return resolved !== true;
-}
+const isProviderListQuery = (queryKey: QueryKey) =>
+  queryKey[0] === "providers" && queryKey.length === 2;
 
-/** 所有应用的额度来源都重新解析（授权中心的账号、默认账号变了）。 */
-export function invalidateProviderQuotaSources(queryClient: QueryClient) {
+/** 所有应用的卡片身份和额度来源都重新解析（授权中心的账号、默认账号变了）。 */
+export function invalidateProviderCards(queryClient: QueryClient) {
   return queryClient.invalidateQueries({
-    predicate: (query) => isQuotaSourcesQuery(query.queryKey),
+    predicate: (query) => isProviderListQuery(query.queryKey),
   });
 }
 
-/** 授权中心一个服务的账号状态里，会改变额度来源的部分：有哪些号、默认是哪个。 */
+/** 授权中心一个服务的账号状态里，会改变卡片身份的部分：有哪些号、默认是哪个。 */
 function accountsSignature(queryKey: QueryKey, data: unknown): string | null {
   if (queryKey[0] === "managed-auth-status") {
     const status = data as ManagedAuthStatus | undefined;
@@ -77,24 +67,23 @@ function accountsSignature(queryKey: QueryKey, data: unknown): string | null {
   return null;
 }
 
-const isQuotaSourcesQuery = (queryKey: QueryKey) =>
-  queryKey[0] === "providers" && queryKey[2] === QUOTA_SOURCES;
+/**
+ * 后端只有在界面读过这个服务的状态之后才知道当前登着哪个号（agy 的登录在钥匙串里，后端
+ * 解析身份时不碰钥匙串，用的是最近一次读到的）。这种服务第一次读到状态就要重新解析。
+ */
+const LEARNED_ON_FIRST_READ: readonly unknown[] = ["agy_oauth"];
 
 /**
- * 授权中心的账号、默认账号变了：没绑号的卡跟的是默认账号，额度来源要重新解析。这些状态
- * 各有各的刷新入口（登录、移除、设默认、轮询、回到窗口），这里统一盯它们的查询结果，变了
- * 就让额度来源失效。Copilot CLI 的登录由后端解析来源时读，不在这里盯：额度来源自己过期后
- * 回到窗口会重取，Copilot CLI 官方卡上的 ↻ 也会让它重新解析。
- *
- * 额度来源自己的查询重试完仍然失败时，在控制台记一次（每个应用到下次成功为止只记一次）：
- * 这时卡片没有额度区，也没有别的提示。
+ * 授权中心的账号、默认账号变了：没绑号的卡跟的是默认账号，卡片的身份和额度来源要重新解析。
+ * 这些状态各有各的刷新入口（登录、移除、设默认、轮询、回到窗口），这里统一盯它们的查询
+ * 结果，变了就让供应商列表（连同每张卡的身份）失效。Copilot CLI 的登录由后端解析时读，
+ * 不在这里盯：回到窗口时列表会重取，Copilot CLI 官方卡上的 ↻ 也会让它重新解析。
  */
 export function useQuotaSourceSync() {
   const queryClient = useQueryClient();
   useEffect(() => {
     const cache = queryClient.getQueryCache();
     const seen = new Map<string, string>();
-    const reportedFailures = new Set<string>();
     for (const query of cache.getAll()) {
       const signature = accountsSignature(query.queryKey, query.state.data);
       if (signature !== null && query.state.data !== undefined) {
@@ -102,33 +91,18 @@ export function useQuotaSourceSync() {
       }
     }
     return cache.subscribe((event) => {
-      if (event.type !== "updated") return;
-      if (isQuotaSourcesQuery(event.query.queryKey)) {
-        const { queryHash, queryKey } = event.query;
-        if (event.action.type === "success") {
-          reportedFailures.delete(queryHash);
-        } else if (
-          event.action.type === "error" &&
-          !reportedFailures.has(queryHash)
-        ) {
-          reportedFailures.add(queryHash);
-          console.error(
-            `[Quota] failed to resolve quota sources for ${String(queryKey[1])}; provider cards show no quota until it succeeds`,
-            event.action.error,
-          );
-        }
-        return;
-      }
-      if (event.action.type !== "success") return;
+      if (event.type !== "updated" || event.action.type !== "success") return;
       const { query } = event;
       const signature = accountsSignature(query.queryKey, query.state.data);
       if (signature === null) return;
       const previous = seen.get(query.queryHash);
       seen.set(query.queryHash, signature);
-      // 第一次读到不算变化：额度来源本来就是按当时的账号解析的
-      if (previous !== undefined && previous !== signature) {
-        void invalidateProviderQuotaSources(queryClient);
-      }
+      // 第一次读到一般不算变化：身份本来就是按当时磁盘上的账号解析的
+      const changed =
+        previous === undefined
+          ? LEARNED_ON_FIRST_READ.includes(query.queryKey[1])
+          : previous !== signature;
+      if (changed) void invalidateProviderCards(queryClient);
     });
   }, [queryClient]);
 }

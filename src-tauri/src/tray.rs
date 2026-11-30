@@ -23,7 +23,8 @@ use tauri::{Emitter, Manager};
 
 use crate::app_config::AppType;
 use crate::error::AppError;
-use crate::provider::{usage_template, Provider};
+use crate::provider::Provider;
+use crate::provider_identity::{self, CardAccount};
 use crate::provider_kind::ProviderKind;
 use crate::services::quota::{
     self, CopilotQuota, QuotaAccountService, QuotaFailureKind, QuotaRaw, QuotaRuntime, QuotaSource,
@@ -1117,31 +1118,6 @@ fn quota_note(
     }
 }
 
-fn managed_codex_account_id(provider: &Provider) -> Option<String> {
-    if crate::proxy::providers::is_codex_official_provider(provider) {
-        return provider
-            .meta
-            .as_ref()
-            .and_then(|meta| meta.managed_account_id_for("codex_oauth"))
-            .map(|id| id.trim().to_string())
-            .filter(|id| !id.is_empty());
-    }
-    None
-}
-
-/// Claude 官方卡绑了授权中心的账号（同前端 ProviderCard 的 `claudeBoundAccountId`）。
-fn claude_bound_account_id(app_type: &AppType, provider: &Provider) -> Option<String> {
-    if *app_type != AppType::Claude || !is_official_account(app_type, provider) {
-        return None;
-    }
-    provider
-        .meta
-        .as_ref()
-        .and_then(|meta| meta.managed_account_id_for("claude_official"))
-        .map(|id| id.trim().to_string())
-        .filter(|id| !id.is_empty())
-}
-
 /// 托盘上这张卡的额度快照在仓库里的键：来源由 `quota::resolve` 解析（和供应商卡片同一份），
 /// 托盘只认仓库里有键的；`None` 表示不显示、不查。
 fn tray_usage_key(
@@ -1216,18 +1192,12 @@ fn cached_usage_view(
 
 // ─── 「需要路由」判定（镜像前端 `providerNeedsRouting`）──────────────────────────────
 
-/// 官方账号卡（同前端 `isOfficialAccount`）：Codex 早期绑定托管账号的官方卡没有 category，按身份认。
-fn is_official_account(app: &AppType, provider: &Provider) -> bool {
-    provider.has_official_category()
-        || (*app == AppType::Codex && crate::proxy::providers::is_codex_official_provider(provider))
-}
-
 /// 官方订阅不经过路由（Codex 官方卡除外）：路由 / 聚合下不能选。
 fn blocked_from_routing(app: &AppType, provider: &Provider) -> bool {
     if *app == AppType::Agy {
         return !crate::services::provider::agy_direct::can_route(provider);
     }
-    is_official_account(app, provider)
+    provider_identity::is_official_account(app, provider)
         && !crate::services::provider::official_provider_supports_proxy_takeover(app, provider)
 }
 
@@ -1252,7 +1222,7 @@ fn codex_wire_api(config_text: &str) -> Option<String> {
 /// 这家在这个应用下必须经过路由服务才能用（直连写进去也用不了）。和前端
 /// `providerNeedsRouting`（`src/utils/providerCapabilities.ts`）是同一条规则，改一边要改另一边。
 pub(crate) fn provider_needs_routing(app: &AppType, provider: &Provider) -> bool {
-    if is_official_account(app, provider) {
+    if provider_identity::is_official_account(app, provider) {
         return false;
     }
     let meta = provider.meta.as_ref();
@@ -1387,42 +1357,16 @@ fn sort_providers(providers: &indexmap::IndexMap<String, Provider>) -> Vec<(&Str
     sorted
 }
 
-#[derive(Debug, Default)]
-struct ManagedAccountLabels {
-    labels: HashMap<String, String>,
-    default_id: Option<String>,
-}
-
-impl ManagedAccountLabels {
-    fn from_parts((labels, default_id): (HashMap<String, String>, Option<String>)) -> Self {
-        Self { labels, default_id }
-    }
-
-    /// 查显式绑定的账号；未显式绑定且允许回落时用默认账号。
-    /// 显式绑定的账号不存在时不回落默认账号，避免错标成别人的账号。
-    fn resolve(&self, bound_id: Option<&str>, allow_default: bool) -> Option<&str> {
-        let target = match bound_id {
-            Some(id) => Some(id),
-            None if allow_default => self.default_id.as_deref(),
-            None => None,
-        }?;
-        self.labels
-            .get(target)
-            .map(String::as_str)
-            .map(str::trim)
-            .filter(|label| !label.is_empty())
-    }
-}
-
+/// 授权中心各服务的账号显示名（账号 id → 名字），连同解析卡片身份要用的运行时状态。
 #[derive(Debug, Default)]
 struct TrayAccountLabels {
     claude: HashMap<String, String>,
-    codex: ManagedAccountLabels,
-    copilot: ManagedAccountLabels,
-    xai: ManagedAccountLabels,
+    codex: HashMap<String, String>,
+    copilot: HashMap<String, String>,
+    xai: HashMap<String, String>,
     /// 授权中心的 Antigravity 账号（内存里最后一次读到的账号表，不碰钥匙串）
     agy: HashMap<String, String>,
-    /// 解析额度来源要用的运行时状态（各家默认账号、Copilot CLI 当前登录）
+    /// 解析卡片身份、额度来源要用的运行时状态（各家默认账号、Copilot CLI 和 agy 当前登录）
     quota: QuotaRuntime,
 }
 
@@ -1430,15 +1374,9 @@ impl TrayAccountLabels {
     fn load_from_disk(data_dir: &std::path::Path) -> Self {
         Self {
             claude: crate::services::claude_account::labels_on_disk(data_dir),
-            codex: ManagedAccountLabels::from_parts(
-                crate::proxy::providers::codex_oauth_auth::labels_on_disk(data_dir),
-            ),
-            copilot: ManagedAccountLabels::from_parts(
-                crate::proxy::providers::copilot_auth::labels_on_disk(data_dir),
-            ),
-            xai: ManagedAccountLabels::from_parts(
-                crate::proxy::providers::xai_oauth_auth::labels_on_disk(data_dir),
-            ),
+            codex: crate::proxy::providers::codex_oauth_auth::labels_on_disk(data_dir).0,
+            copilot: crate::proxy::providers::copilot_auth::labels_on_disk(data_dir).0,
+            xai: crate::proxy::providers::xai_oauth_auth::labels_on_disk(data_dir).0,
             agy: crate::services::agy_account::last_known_status()
                 .map(|status| {
                     status
@@ -1451,93 +1389,46 @@ impl TrayAccountLabels {
             quota: QuotaRuntime::load_from(data_dir),
         }
     }
-}
 
-/// Antigravity 官方卡绑定的授权中心账号；不能切号的平台上没有（同前端 `canSwitchAgyAccount`）。
-fn agy_bound_account_id(provider: &Provider) -> Option<String> {
-    crate::services::provider::agy_direct::bound_account_id(provider)
-        .map(|id| id.trim().to_string())
-        .filter(|_| crate::services::agy_account::keychain::supported())
-}
-
-fn trimmed_managed_account_id(provider: &Provider, auth_provider: &str) -> Option<String> {
-    provider
-        .meta
-        .as_ref()
-        .and_then(|meta| meta.managed_account_id_for(auth_provider))
-        .map(|id| id.trim().to_string())
-        .filter(|id| !id.is_empty())
-}
-
-fn is_copilot_proxy(app: &AppType, provider: &Provider) -> bool {
-    if *app == AppType::Copilot {
-        return false;
+    /// 这个账号的显示名；账号没定下来、或不在这台电脑的账号表里时为 `None`。
+    fn label(&self, account: &CardAccount) -> Option<String> {
+        let labels = match account.service {
+            QuotaAccountService::Claude => &self.claude,
+            QuotaAccountService::Codex => &self.codex,
+            QuotaAccountService::Copilot => &self.copilot,
+            QuotaAccountService::Xai => &self.xai,
+            QuotaAccountService::Agy => &self.agy,
+            // 这几家的应用不在托盘里
+            QuotaAccountService::Kimi
+            | QuotaAccountService::Codebuddy
+            | QuotaAccountService::Workbuddy => return None,
+        };
+        labels
+            .get(account.account_id.as_deref()?)
+            .map(|label| label.trim())
+            .filter(|label| !label.is_empty())
+            .map(str::to_string)
     }
-    provider.is_github_copilot()
-        || provider
-            .meta
-            .as_ref()
-            .and_then(|meta| meta.usage_script.as_ref())
-            .and_then(|script| script.template_type.as_deref())
-            == Some(usage_template::GITHUB_COPILOT)
 }
 
-/// 绑定或默认使用的官方托管账号显示名（同主界面卡片副标题口径）。
+/// 这张卡用的授权中心账号的显示名，和主界面卡片副标题同一口径：是谁的号由
+/// `provider_identity::identify` 定，这里只查名字。卡上绑的号不在了不换成别的号。
 fn provider_account_label(
     app: &AppType,
     provider: &Provider,
     accounts: &TrayAccountLabels,
 ) -> Option<String> {
-    if let Some(id) = claude_bound_account_id(app, provider) {
-        return accounts
-            .claude
-            .get(&id)
-            .map(String::as_str)
-            .map(str::trim)
-            .filter(|label| !label.is_empty())
-            .map(str::to_string);
+    let identity = provider_identity::identify(app, provider, &accounts.quota);
+    if !identity.kind.shows_account() {
+        return None;
     }
-    if *app == AppType::Codex {
-        // Codex 官方卡仅在显式绑定托管账号时显示该账号；未绑定的是 Codex CLI 原生登录，
-        // 不能回落到授权中心默认账号（预设里 providerType 同样带 codex_oauth）。
-        if let Some(id) = managed_codex_account_id(provider) {
-            return accounts.codex.resolve(Some(&id), false).map(str::to_string);
-        }
-    } else if provider.is_codex_oauth() {
-        let bound = trimmed_managed_account_id(provider, "codex_oauth");
-        return accounts
-            .codex
-            .resolve(bound.as_deref(), true)
-            .map(str::to_string);
-    }
-    if *app == AppType::GrokBuild {
-        // Grok 官方卡只在绑了授权中心 xAI 账号时显示该账号；未绑定的跟随 Grok CLI 自己的登录，
-        // 不回落授权中心默认账号（同前端 GrokBoundAccountLine）。
-        if let Some(id) = crate::services::provider::grok_direct::bound_account(provider) {
-            return accounts.xai.resolve(Some(&id), false).map(str::to_string);
-        }
-    }
-    if *app == AppType::Agy {
-        // 只在绑了号时显示该号；没绑的跟随 agy 当前登录，不猜是哪个号
-        if let Some(id) = agy_bound_account_id(provider) {
-            return accounts.agy.get(&id).cloned();
-        }
-    }
-    if is_copilot_proxy(app, provider) {
-        let bound = trimmed_managed_account_id(provider, "github_copilot");
-        return accounts
-            .copilot
-            .resolve(bound.as_deref(), true)
-            .map(str::to_string);
-    }
-    if provider.is_xai_oauth() {
-        let bound = trimmed_managed_account_id(provider, "xai_oauth");
-        return accounts
-            .xai
-            .resolve(bound.as_deref(), true)
-            .map(str::to_string);
-    }
-    None
+    let account = identity.account.as_ref()?;
+    accounts.label(account).or_else(|| {
+        let fallback = identity.subtitle_fallback.as_ref()?;
+        (!account.is_explicit())
+            .then(|| accounts.label(fallback))
+            .flatten()
+    })
 }
 
 /// 副标题：备注 > 托管官方账号（同主界面卡片） > 官网域名。
@@ -1578,7 +1469,7 @@ fn provider_entry(
         name: provider.name.clone(),
         hint: provider_hint(app, provider, accounts),
         needs_routing: provider_needs_routing(app, provider),
-        official: is_official_account(app, provider),
+        official: provider_identity::is_official_account(app, provider),
         blocked_from_routing: blocked_from_routing(app, provider),
     }
 }

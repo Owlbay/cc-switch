@@ -1,10 +1,10 @@
-import React, { type ReactNode } from "react";
-import { useIsFetching, useQueryClient } from "@tanstack/react-query";
+import React, { useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { QuotaDisplay } from "@/lib/api/subscription";
 import type { AppId } from "@/lib/api/types";
 import { QuotaFooterView } from "@/components/quota/QuotaFooter";
-import { providerQuotaSourcesQueryOptions } from "@/lib/query/quotaSource";
+import { providersQueryOptions } from "@/lib/query/queries";
 
 interface CopilotCliQuotaFooterProps {
   appId: AppId;
@@ -17,7 +17,7 @@ interface CopilotCliQuotaFooterProps {
 /**
  * GitHub Copilot CLI 官方卡的 Premium 额度：绑了授权中心账号就查那个账号，没绑时跟着
  * Copilot CLI 当前登录的账号（在授权中心里按用户名和域名找）。查哪个号由后端随额度来源定好；
- * 定不下账号时说明原因，这时 ↻ 让后端重读 CLI 的登录、重新解析来源。
+ * 定不下账号时说明原因，这时 ↻ 让后端重读 CLI 的登录、重新解析这个应用下各卡的身份和来源。
  */
 const CopilotCliQuotaFooter: React.FC<CopilotCliQuotaFooterProps> = ({
   appId,
@@ -26,18 +26,29 @@ const CopilotCliQuotaFooter: React.FC<CopilotCliQuotaFooterProps> = ({
 }) => {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { queryKey } = providerQuotaSourcesQueryOptions(appId);
-  const resolving = useIsFetching({ queryKey }) > 0;
+  const [resolving, setResolving] = useState(false);
 
   if (display.accountId) return <>{renderAccount(display.accountId)}</>;
   const reason = display.cliLogin
     ? t("copilot.quota.accountNotInAuthCenter", { login: display.cliLogin })
     : t("copilot.quota.notSignedIn");
+  const resolveAgain = async () => {
+    setResolving(true);
+    try {
+      // 身份和来源随供应商列表一起下发：重取这个应用的列表
+      await queryClient.invalidateQueries({
+        queryKey: providersQueryOptions(appId).queryKey,
+        exact: true,
+      });
+    } finally {
+      setResolving(false);
+    }
+  };
   return (
     <QuotaFooterView
       view={{ kind: "failed", reason }}
       loading={resolving}
-      refetch={() => queryClient.invalidateQueries({ queryKey })}
+      refetch={resolveAgain}
     />
   );
 };

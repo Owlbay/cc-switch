@@ -7,11 +7,8 @@ import {
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ProviderQuotaFooter } from "@/components/quota/ProviderQuotaFooter";
-import type {
-  ProviderQuotaSources,
-  QuotaDisplay,
-} from "@/lib/api/subscription";
-import { providerQuotaSourcesQueryOptions } from "@/lib/query/quotaSource";
+import type { QuotaDisplay } from "@/lib/api/subscription";
+import { providersQueryOptions } from "@/lib/query/queries";
 import { createTestQueryClient } from "../utils/testQueryClient";
 import { quotaSource, resolvedQuotaSource } from "../utils/quotaSource";
 import type { Provider } from "@/types";
@@ -142,16 +139,20 @@ describe("Copilot CLI official card quota", () => {
     expect(document.body.textContent).toContain("copilot.quota.notSignedIn");
   });
 
-  // 定不出账号时 ↻ 重读的是 CLI 的登录：让后端重新解析这个应用的额度来源
-  it("re-resolves the quota sources when the refresh button is pressed", async () => {
-    const sources: ProviderQuotaSources = {};
+  // 定不出账号时 ↻ 重读的是 CLI 的登录：让后端重新解析这个应用下各卡的身份和额度来源
+  // （它们随供应商列表一起下发）
+  it("re-resolves the provider cards when the refresh button is pressed", async () => {
     const { queryClient } = renderFooter({
       kind: "copilotCli",
       accountId: null,
       cliLogin: null,
     });
-    const { queryKey } = providerQuotaSourcesQueryOptions("copilot");
-    queryClient.setQueryData(queryKey, sources);
+    const { queryKey } = providersQueryOptions("copilot");
+    queryClient.setQueryData(queryKey, {
+      providers: {},
+      currentProviderId: "",
+      cards: {},
+    });
     expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(false);
 
     fireEvent.click(screen.getByRole("button"));

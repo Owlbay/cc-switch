@@ -1,7 +1,11 @@
 import { useRef } from "react";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
-import { QUOTA_STALE_AFTER_MS, useBackendGatedQuotaQuery } from "./quotaPolicy";
-import { providersApi } from "@/lib/api/providers";
+import {
+  QUOTA_STALE_AFTER_MS,
+  quotaQuerySpec,
+  useBackendGatedQuotaQuery,
+} from "./quotaPolicy";
+import { providersApi, type ProviderCardInfo } from "@/lib/api/providers";
 import { usageApi } from "@/lib/api/usage";
 import { sessionsApi } from "@/lib/api/sessions";
 import type { AppId } from "@/lib/api/types";
@@ -37,6 +41,11 @@ const sortProviders = (
 export interface ProvidersQueryData {
   providers: Record<string, Provider>;
   currentProviderId: string;
+  /**
+   * 后端对每张卡的判断（身份、额度来源），和 `providers` 出自同一次读取：卡片渲染时两者
+   * 总是同时可用，不会出现新卡配旧身份的一帧。
+   */
+  cards: Record<string, ProviderCardInfo>;
 }
 
 export interface UseProvidersQueryOptions {
@@ -54,11 +63,16 @@ export const providersQueryOptions = (appId: AppId) => ({
   // 变更和后台事件均会主动 invalidate ["providers", appId]，进入授权中心等复用缓存即可
   staleTime: 30_000,
   queryFn: async (): Promise<ProvidersQueryData> => {
-    let providers: Record<string, Provider> = {};
+    const providers: Record<string, Provider> = {};
+    const cards: Record<string, ProviderCardInfo> = {};
     let currentProviderId = "";
 
     try {
-      providers = await providersApi.getAll(appId);
+      const entries = await providersApi.getCards(appId);
+      for (const [id, { provider, ...card }] of Object.entries(entries)) {
+        providers[id] = provider;
+        cards[id] = card;
+      }
     } catch (error) {
       console.error("获取供应商列表失败:", error);
     }
@@ -72,6 +86,7 @@ export const providersQueryOptions = (appId: AppId) => ({
     return {
       providers: sortProviders(providers),
       currentProviderId,
+      cards,
     };
   },
 });
@@ -211,6 +226,13 @@ export function resolveDisplayUsage<T extends UsageLikeResult>(
   return { data, lastQueriedAt, lastGood };
 }
 
+/** 一张卡按用量配置查的脚本额度是哪条查询。 */
+export const scriptUsageQuery = (providerId: string, appId: AppId) =>
+  quotaQuerySpec<UsageResult | null>({
+    queryKey: usageKeys.script(providerId, appId),
+    queryFn: (trigger) => usageApi.query(providerId, appId, trigger),
+  });
+
 export const useUsageQuery = (
   providerId: string,
   appId: AppId,
@@ -228,8 +250,7 @@ export const useUsageQuery = (
   // 这条查询不被前端的「只手动查询额度」拦：第三方余额 / 脚本不受它约束。卡上存着官方
   // 模板时由后端按 trigger 决定取不取数；被拦下又没有快照时返回 null（还没查过）。
   const query = useBackendGatedQuotaQuery<UsageResult | null>({
-    queryKey: usageKeys.script(providerId, appId),
-    queryFn: (trigger) => usageApi.query(providerId, appId, trigger),
+    ...scriptUsageQuery(providerId, appId),
     enabled: enabled && !!providerId,
     refetchInterval:
       autoQueryInterval > 0

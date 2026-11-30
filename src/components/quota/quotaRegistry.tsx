@@ -6,7 +6,8 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import type { Provider } from "@/types";
+import type { TFunction } from "i18next";
+import type { Provider, UsageResult } from "@/types";
 import type { AppId } from "@/lib/api/types";
 import type {
   ProviderQuotaSource,
@@ -21,12 +22,28 @@ import {
 import { kimiOAuthApi } from "@/lib/api/kimiOAuth";
 import { toast } from "@/lib/toast";
 import { useQuotaPlansByKey, type PlanPicker } from "@/lib/query/accountPlans";
-import { copilotQuotaKey, useCopilotQuota } from "@/lib/query/copilot";
+import {
+  copilotQuotaKey,
+  copilotQuotaQuery,
+  useCopilotQuota,
+  type CopilotQuota,
+} from "@/lib/query/copilot";
+import { scriptUsageQuery } from "@/lib/query/queries";
+import {
+  fetchQuotaManually,
+  type QuotaQuerySpec,
+} from "@/lib/query/quotaPolicy";
 import { managedAuthStatusQuery } from "@/lib/query/managedAuth";
 import {
+  agyAccountQuotaQuery,
   agyAuthStatusQuery,
+  claudeAccountQuotaQuery,
   codebuddyQuotaLang,
+  codexOauthQuotaQuery,
+  kimiAccountQuotaQuery,
   subscriptionKeys,
+  subscriptionQuotaQuery,
+  xaiOauthQuotaQuery,
   useAgyAccountLastQuota,
   useAgyAccountQuota,
   useClaudeAccountQuota,
@@ -38,6 +55,7 @@ import {
 } from "@/lib/query/subscription";
 import type { SubscriptionQuota } from "@/types/subscription";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { formatUsageDataSummary } from "@/utils/usageDisplay";
 import CopilotCliQuotaFooter from "@/components/CopilotCliQuotaFooter";
 import UsageFooter from "@/components/UsageFooter";
 import { KIMI_OAUTH_STATUS_KEY } from "@/components/providers/forms/hooks/useKimiOAuth";
@@ -84,6 +102,34 @@ export interface QuotaCardArgs<K extends QuotaKind = QuotaKind> {
   autoQueryMinutes: number;
 }
 
+/** 用量配置弹窗「测试」交给登记表条目的参数。 */
+export interface QuotaTestArgs<K extends QuotaKind = QuotaKind> {
+  appId: AppId;
+  provider: Provider;
+  display: DisplayOf[K];
+}
+
+/** 「测试」的结果：查到了给一句摘要，没查到给原因（没有原因时为 null）。 */
+export type QuotaTestOutcome =
+  | { ok: true; summary: string }
+  | { ok: false; reason: string | null };
+
+interface QuotaTestContext {
+  t: TFunction;
+  queryClient: QueryClient;
+  /** 按另一种展示方式去查（`renderAs` 的对应物） */
+  testAs(display: QuotaSourceDisplay): Promise<QuotaTestOutcome>;
+}
+
+/**
+ * 用户在用量配置弹窗里点「测试」：发的是卡片上这条额度查询（同一个键、同一条命令，带
+ * `manual`），结果写进卡片读的那条缓存。
+ */
+type QuotaTest<K extends QuotaKind> = (
+  args: QuotaTestArgs<K>,
+  ctx: QuotaTestContext,
+) => Promise<QuotaTestOutcome>;
+
 /** 这种额度在授权中心按账号怎么查。 */
 interface QuotaAccountBinding<TData> {
   /** 账号额度查询的缓存键前缀，账号 id 紧跟其后；要和查询 hook 用的键一致 */
@@ -115,6 +161,11 @@ interface StandardQuota<K extends QuotaKind, TData = unknown> {
   cardPlanKey?(
     args: Pick<QuotaCardArgs<K>, "appId" | "display">,
   ): QueryKey | null;
+  /** 用量配置弹窗的「测试」；入口不对这种卡开放的不给 */
+  test?(
+    args: QuotaTestArgs<K>,
+    ctx: QuotaTestContext,
+  ): Promise<QuotaTestOutcome>;
   account?: QuotaAccountBinding<TData>;
 }
 
@@ -132,6 +183,11 @@ interface CustomQuota<K extends QuotaKind> {
     args: QuotaCardArgs<K>,
     renderAs: (display: QuotaSourceDisplay) => ReactNode,
   ): ReactNode;
+  /** 用量配置弹窗的「测试」 */
+  test?(
+    args: QuotaTestArgs<K>,
+    ctx: QuotaTestContext,
+  ): Promise<QuotaTestOutcome>;
 }
 
 export type QuotaRegistration<K extends QuotaKind = QuotaKind> =
@@ -166,6 +222,76 @@ function quotaState<TData extends { queriedAt: number | null }>(query: {
     refetch: query.refetch,
     manualIdle: query.manualIdle,
     queriedAt: query.data?.queriedAt ?? null,
+  };
+}
+
+/** 「测试」发卡片上的那条查询：`specOf` 给出查询，`outcome` 把结果说成一句话。 */
+const queryTest =
+  <K extends QuotaKind, TData>(
+    specOf: (
+      args: QuotaTestArgs<K>,
+      queryClient: QueryClient,
+    ) => QuotaQuerySpec<TData>,
+    outcome: (data: TData, t: TFunction) => QuotaTestOutcome,
+  ): QuotaTest<K> =>
+  async (args, { queryClient, t }) =>
+    outcome(
+      await fetchQuotaManually(queryClient, specOf(args, queryClient)),
+      t,
+    );
+
+/** 订阅额度的「测试」摘要：各档已用百分比。 */
+function subscriptionTestOutcome(quota: SubscriptionQuota): QuotaTestOutcome {
+  if (!quota.success || quota.tiers.length === 0) {
+    return { ok: false, reason: quota.error ?? null };
+  }
+  return {
+    ok: true,
+    summary: quota.tiers
+      .map((tier) => `${tier.name}: ${Math.round(tier.utilization)}%`)
+      .join(","),
+  };
+}
+
+/** Copilot 额度的「测试」摘要：套餐、Premium 剩余次数、重置日期。 */
+function copilotTestOutcome(
+  quota: CopilotQuota,
+  t: TFunction,
+): QuotaTestOutcome {
+  if (!quota.success) return { ok: false, reason: quota.error ?? null };
+  const premium =
+    quota.tiers.find((tier) => tier.name === "premium") ?? quota.tiers[0];
+  const parts = [
+    quota.plan ? `[${quota.plan}]` : null,
+    premium
+      ? `${t("usage.remaining")} ${premium.remaining}/${premium.entitlement}`
+      : null,
+    quota.resetDate
+      ? `(${t("usageScript.resetDate")}: ${quota.resetDate})`
+      : null,
+  ];
+  return { ok: true, summary: parts.filter(Boolean).join(" ") };
+}
+
+/** 脚本额度的「测试」摘要：各套餐一句。 */
+function scriptTestOutcome(
+  result: UsageResult | null,
+  t: TFunction,
+): QuotaTestOutcome {
+  if (!result?.success || !result.data || result.data.length === 0) {
+    return { ok: false, reason: result?.error ?? null };
+  }
+  return {
+    ok: true,
+    summary: result.data
+      .map((plan) =>
+        formatUsageDataSummary(plan, {
+          invalid: t("usage.invalid"),
+          remaining: t("usage.remaining"),
+          used: t("usage.used"),
+        }),
+      )
+      .join(","),
   };
 }
 
@@ -331,6 +457,19 @@ export const QUOTA_REGISTRY = {
         renderAccount={(accountId) => renderAs({ kind: "copilot", accountId })}
       />
     ),
+    test: async ({ display }, { t, testAs }) => {
+      if (display.accountId) {
+        return testAs({ kind: "copilot", accountId: display.accountId });
+      }
+      return {
+        ok: false,
+        reason: display.cliLogin
+          ? t("copilot.quota.accountNotInAuthCenter", {
+              login: display.cliLogin,
+            })
+          : t("copilot.quota.notSignedIn"),
+      };
+    },
   }),
 
   copilot: withAccount("copilot", {
@@ -341,6 +480,10 @@ export const QUOTA_REGISTRY = {
     toView: copilotQuotaView,
     pickPlan: (quota) => quota.plan,
     cardPlanKey: ({ display }) => copilotQuotaKey(display.accountId),
+    test: queryTest(
+      ({ display }) => copilotQuotaQuery(display.accountId),
+      copilotTestOutcome,
+    ),
     account: {
       keyPrefix: ["copilot", "quota"],
       defaultAccountOf: "github_copilot",
@@ -372,6 +515,10 @@ export const QUOTA_REGISTRY = {
       "quota",
       display.accountId ?? "default",
     ],
+    test: queryTest(
+      ({ display }) => codexOauthQuotaQuery(display.accountId),
+      subscriptionTestOutcome,
+    ),
     account: {
       keyPrefix: ["codex_oauth", "quota"],
       defaultAccountOf: "codex_oauth",
@@ -394,6 +541,10 @@ export const QUOTA_REGISTRY = {
       "quota",
       display.accountId ?? "default",
     ],
+    test: queryTest(
+      ({ display }) => xaiOauthQuotaQuery(display.accountId),
+      subscriptionTestOutcome,
+    ),
     account: {
       keyPrefix: ["xai_oauth", "quota"],
       defaultAccountOf: "xai_oauth",
@@ -462,6 +613,10 @@ export const QUOTA_REGISTRY = {
         : view;
     },
     cardPlanKey: ({ display }) => ["kimi_oauth", "quota", display.accountId],
+    test: queryTest(
+      ({ display }) => kimiAccountQuotaQuery(display.accountId),
+      subscriptionTestOutcome,
+    ),
     account: {
       keyPrefix: ["kimi_oauth", "quota"],
       useQuota: accountQuery(useKimiAccountQuota),
@@ -482,6 +637,11 @@ export const QUOTA_REGISTRY = {
     },
     toView: (ctx, quota: SubscriptionQuota) =>
       subscriptionQuotaView(ctx, quota, { expiredHintTool: "claude" }),
+    test: queryTest(
+      ({ display }, queryClient) =>
+        claudeAccountQuotaQuery(queryClient, display.accountId),
+      subscriptionTestOutcome,
+    ),
     account: {
       keyPrefix: ["claude_official", "quota"],
       useQuota: accountQuery(useClaudeAccountQuota),
@@ -493,6 +653,10 @@ export const QUOTA_REGISTRY = {
     toView: (ctx, quota: SubscriptionQuota) =>
       subscriptionQuotaView(ctx, quota, { expiredHintTool: "agy" }),
     cardPlanKey: ({ display }) => ["agy_oauth", "quota", display.accountId],
+    test: queryTest(
+      ({ display }) => agyAccountQuotaQuery(display.accountId),
+      subscriptionTestOutcome,
+    ),
     account: {
       keyPrefix: ["agy_oauth", "quota"],
       useQuota: accountQuery(useAgyAccountQuota),
@@ -529,6 +693,10 @@ export const QUOTA_REGISTRY = {
     // Claude 默认登录的套餐另有来源（凭据里的订阅类型），不读额度缓存
     cardPlanKey: ({ appId }) =>
       appId === "claude" ? null : subscriptionKeys.quota(appId),
+    test: queryTest(
+      ({ appId }) => subscriptionQuotaQuery(appId),
+      subscriptionTestOutcome,
+    ),
   }),
 
   // 第三方余额 / 套餐 / 自定义脚本：结果是 UsageResult，有自己的模板和多套餐展开
@@ -541,6 +709,11 @@ export const QUOTA_REGISTRY = {
         usageEnabled={true}
         inline={true}
       />
+    ),
+    // 卡上存着官方模板的第三方卡：照卡片走脚本查询路径（后端按存的模板取数）
+    test: queryTest(
+      ({ provider, appId }) => scriptUsageQuery(provider.id, appId),
+      scriptTestOutcome,
     ),
   }),
 } satisfies { [K in QuotaKind]: QuotaRegistration<K> };
@@ -623,6 +796,35 @@ export function isRefreshableAccountQuota(
   const accountId = queryKey[binding.keyPrefix.length];
   if (typeof accountId !== "string" || !accountId) return false;
   return binding.refreshable?.(queryClient, accountId) ?? true;
+}
+
+/**
+ * 用量配置弹窗的「测试」：按后端下发的来源，发卡片上那条额度查询。`source` 为 null（这张
+ * 卡没有可测的来源）或这种额度没登记「测试」时，结果是没有原因的失败。取数报错原样抛出。
+ */
+export async function runCardQuotaTest(
+  queryClient: QueryClient,
+  t: TFunction,
+  args: {
+    appId: AppId;
+    provider: Provider;
+    source: ProviderQuotaSource | null;
+  },
+): Promise<QuotaTestOutcome> {
+  const testAs = async (
+    display: QuotaSourceDisplay,
+  ): Promise<QuotaTestOutcome> => {
+    const entry: { test?: QuotaTest<QuotaKind> } | undefined =
+      quotaRegistration(display.kind);
+    if (!entry?.test) return { ok: false, reason: null };
+    return entry.test(
+      { appId: args.appId, provider: args.provider, display },
+      { t, queryClient, testAs },
+    );
+  };
+  return args.source
+    ? testAs(args.source.display)
+    : { ok: false, reason: null };
 }
 
 const pickerOf = (entry: StandardQuota<QuotaKind>): PlanPicker | undefined =>

@@ -34,6 +34,12 @@ import {
   QUOTA_DISPLAY_KINDS,
   QUOTA_SHAPES,
 } from "@/lib/api/subscription";
+import {
+  ACCOUNT_BINDINGS,
+  ACCOUNT_UNRESOLVED_REASONS,
+  CARD_KINDS,
+  USAGE_TEMPLATE_SETS,
+} from "@/lib/api/providers";
 import { KEEP_LAST_GOOD_MS } from "@/lib/query/queries";
 import { QUOTA_FAILURE_KINDS } from "@/types/subscription";
 import backend from "./backendConstants.json";
@@ -143,6 +149,16 @@ describe("frontend copies of backend constants", () => {
     );
     expect([...QUOTA_FAILURE_KINDS]).toEqual(backend.quotaEnums.failureKinds);
     expect([...QUOTA_SHAPES]).toEqual(backend.quotaEnums.shapes);
+  });
+
+  // 卡片身份的枚举同样照后端的：种类、账号怎么定、定不出的原因、用量配置给哪些模板
+  it("knows every card kind, account binding, unresolved reason and template set the backend sends", () => {
+    expect([...CARD_KINDS]).toEqual(backend.quotaEnums.cardKinds);
+    expect([...ACCOUNT_BINDINGS]).toEqual(backend.quotaEnums.accountBindings);
+    expect([...ACCOUNT_UNRESOLVED_REASONS]).toEqual(
+      backend.quotaEnums.accountUnresolvedReasons,
+    );
+    expect([...USAGE_TEMPLATE_SETS]).toEqual(backend.quotaEnums.usageTemplates);
   });
 
   it.each(Object.entries(backend.userAgentValid))(

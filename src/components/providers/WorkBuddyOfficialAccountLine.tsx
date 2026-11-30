@@ -5,14 +5,13 @@ import { authApi } from "@/lib/api";
 import type { Provider } from "@/types";
 import { WORKBUDDY_ACCOUNT_AUTH_PROVIDER } from "@/config/workbuddyOfficialMeta";
 import { workbuddyPlanLabel } from "@/components/settings/auth/workbuddyPlan";
-import {
-  WORKBUDDY_STATUS_KEY,
-  boundWorkBuddyAccountId,
-} from "./workbuddyOfficial";
+import { WORKBUDDY_STATUS_KEY } from "./workbuddyOfficial";
 import { useWorkBuddyAccountQuota } from "./workbuddyQuota";
 
 interface WorkBuddyOfficialAccountLineProps {
   provider: Provider;
+  /** 卡上绑定的 WorkBuddy 账号（后端随卡片身份给出）；没绑为 null */
+  accountId: string | null;
   onEdit: (provider: Provider) => void;
 }
 
@@ -22,10 +21,10 @@ interface WorkBuddyOfficialAccountLineProps {
  */
 export function WorkBuddyOfficialAccountLine({
   provider,
+  accountId: bound,
   onEdit,
 }: WorkBuddyOfficialAccountLineProps) {
   const { t } = useTranslation();
-  const bound = boundWorkBuddyAccountId(provider);
   const { data, isSuccess, isError } = useQuery({
     queryKey: WORKBUDDY_STATUS_KEY,
     queryFn: () => authApi.authGetStatus(WORKBUDDY_ACCOUNT_AUTH_PROVIDER),

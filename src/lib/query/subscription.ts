@@ -24,6 +24,7 @@ import { resolveDisplayUsage, type LastGoodSnapshot } from "./queries";
 import {
   autoRefetchOptions,
   QUOTA_STALE_AFTER_MS,
+  quotaQuerySpec,
   staleAfterMs,
   useQuotaQuery,
   type QuotaQueryResult,
@@ -212,6 +213,13 @@ function useQuotaKeepLastGood(
   };
 }
 
+/** 客户端自己的登录的订阅额度是哪条查询。 */
+export const subscriptionQuotaQuery = (appId: AppId) =>
+  quotaQuerySpec({
+    queryKey: subscriptionKeys.quota(appId),
+    queryFn: (trigger) => subscriptionApi.getQuota(appId, trigger),
+  });
+
 /**
  * 客户端自己的登录的订阅额度。`autoQueryIntervalMinutes` 是后端随额度来源下发的定时重查
  * 间隔（0 表示不定时重查）。
@@ -223,8 +231,7 @@ export function useSubscriptionQuota(
   autoQueryIntervalMinutes: number,
 ) {
   const query = useQuotaQuery({
-    queryKey: subscriptionKeys.quota(appId),
-    queryFn: (trigger) => subscriptionApi.getQuota(appId, trigger),
+    ...subscriptionQuotaQuery(appId),
     enabled: enabled && appHas(appId, "officialSubscription"),
     ...autoRefetchOptions(autoQuery, autoQueryIntervalMinutes),
     staleTime: staleAfterMs(autoQueryIntervalMinutes),
@@ -245,6 +252,36 @@ export interface UseCodexOauthQuotaOptions {
   autoQueryIntervalMinutes?: number;
 }
 
+/** 一个 ChatGPT 账号的额度是哪条查询；`null` 是授权中心的默认账号。 */
+export const codexOauthQuotaQuery = (accountId: string | null) =>
+  quotaQuerySpec({
+    queryKey: ["codex_oauth", "quota", accountId ?? "default"],
+    queryFn: (trigger) =>
+      subscriptionApi.getCodexOauthQuota(accountId, trigger),
+  });
+
+/** 一个 xAI 账号的额度是哪条查询；`null` 是授权中心的默认账号。 */
+export const xaiOauthQuotaQuery = (accountId: string | null) =>
+  quotaQuerySpec({
+    queryKey: ["xai_oauth", "quota", accountId ?? "default"],
+    queryFn: (trigger) => subscriptionApi.getXaiOauthQuota(accountId, trigger),
+  });
+
+/** 一个 Antigravity 账号的额度是哪条查询。 */
+export const agyAccountQuotaQuery = (accountId: string) =>
+  quotaQuerySpec({
+    queryKey: ["agy_oauth", "quota", accountId],
+    queryFn: (trigger) =>
+      subscriptionApi.getAgyAccountQuota(accountId, trigger),
+  });
+
+/** 一个 Kimi 官方账号的额度是哪条查询。 */
+export const kimiAccountQuotaQuery = (accountId: string) =>
+  quotaQuerySpec({
+    queryKey: ["kimi_oauth", "quota", accountId],
+    queryFn: (trigger) => kimiOAuthApi.quota(accountId, trigger),
+  });
+
 /**
  * Codex OAuth（ChatGPT Plus/Pro 反代）订阅额度，按 cc-switch 自管的 ChatGPT 账号 ID 查：
  * 数据走自管的 OAuth token，不是 Codex CLI 的 ~/.codex/auth.json。绑了这个账号的供应商卡片
@@ -261,9 +298,7 @@ export function useCodexOauthQuotaByAccountId(
     autoQueryIntervalMinutes = 0,
   } = options;
   const query = useQuotaQuery({
-    queryKey: ["codex_oauth", "quota", accountId ?? "default"],
-    queryFn: (trigger) =>
-      subscriptionApi.getCodexOauthQuota(accountId, trigger),
+    ...codexOauthQuotaQuery(accountId),
     enabled,
     ...autoRefetchOptions(autoQuery, autoQueryIntervalMinutes),
     staleTime: staleAfterMs(autoQueryIntervalMinutes),
@@ -288,8 +323,7 @@ export function useXaiOauthQuotaByAccountId(
     autoQueryIntervalMinutes = 0,
   } = options;
   const query = useQuotaQuery({
-    queryKey: ["xai_oauth", "quota", accountId ?? "default"],
-    queryFn: (trigger) => subscriptionApi.getXaiOauthQuota(accountId, trigger),
+    ...xaiOauthQuotaQuery(accountId),
     enabled,
     ...autoRefetchOptions(autoQuery, autoQueryIntervalMinutes),
     staleTime: staleAfterMs(autoQueryIntervalMinutes),
@@ -314,9 +348,7 @@ export function useAgyAccountQuota(
     autoQueryIntervalMinutes = 0,
   } = options;
   const query = useQuotaQuery({
-    queryKey: ["agy_oauth", "quota", accountId],
-    queryFn: (trigger) =>
-      subscriptionApi.getAgyAccountQuota(accountId, trigger),
+    ...agyAccountQuotaQuery(accountId),
     enabled,
     ...autoRefetchOptions(autoQuery, autoQueryIntervalMinutes),
     // 缓存里如果是之前作为非当前号拿到的 not_found，成为当前号重新挂载时立刻重查，不等 5 分钟。
@@ -360,8 +392,7 @@ export function useKimiAccountQuota(
     autoQueryIntervalMinutes = 0,
   } = options;
   const query = useQuotaQuery({
-    queryKey: ["kimi_oauth", "quota", accountId],
-    queryFn: (trigger) => kimiOAuthApi.quota(accountId, trigger),
+    ...kimiAccountQuotaQuery(accountId),
     enabled,
     ...autoRefetchOptions(autoQuery, autoQueryIntervalMinutes),
     staleTime: QUOTA_STALE_AFTER_MS,
@@ -398,6 +429,23 @@ export function useCodebuddyAccountQuota(
   return { ...query, refresh: query.refetch };
 }
 
+/** 一个 Claude 官方账号的额度是哪条查询（查到后顺带同步账号列表里的套餐）。 */
+export const claudeAccountQuotaQuery = (
+  queryClient: QueryClient,
+  accountId: string,
+) =>
+  quotaQuerySpec<ClaudeAccountQuota>({
+    queryKey: ["claude_official", "quota", accountId],
+    queryFn: async (trigger) => {
+      const quota = await subscriptionApi.getClaudeAccountQuota(
+        accountId,
+        trigger,
+      );
+      refreshAccountsOnPlanChange(queryClient, accountId, quota.plan);
+      return quota;
+    },
+  });
+
 /**
  * 绑了账号的 Claude 官方卡额度（按账号查）：在用的号读默认登录，没在用的读它自己的账号目录。
  * 令牌过期时后端会在那个目录里跑一次 `claude -p /usage`（Claude Code 自己刷新），可能要几秒。
@@ -413,15 +461,7 @@ export function useClaudeAccountQuota(
   } = options;
   const queryClient = useQueryClient();
   const query = useQuotaQuery<ClaudeAccountQuota>({
-    queryKey: ["claude_official", "quota", accountId],
-    queryFn: async (trigger) => {
-      const quota = await subscriptionApi.getClaudeAccountQuota(
-        accountId,
-        trigger,
-      );
-      refreshAccountsOnPlanChange(queryClient, accountId, quota.plan);
-      return quota;
-    },
+    ...claudeAccountQuotaQuery(queryClient, accountId),
     enabled,
     ...autoRefetchOptions(autoQuery, autoQueryIntervalMinutes),
     staleTime: QUOTA_STALE_AFTER_MS,

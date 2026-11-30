@@ -8,6 +8,7 @@ use crate::commands::copilot::CopilotAuthState;
 use crate::commands::xai_oauth::XaiOAuthState;
 use crate::error::AppError;
 use crate::provider::{usage_template, ClaudeDesktopMode, Provider, ProviderMeta};
+use crate::provider_identity::{self, CardIdentity};
 use crate::provider_kind::ProviderKind;
 use crate::services::provider::{agy_direct, EditorSave, EditorView};
 use crate::services::quota::{
@@ -614,13 +615,40 @@ pub(crate) fn suggested_claude_desktop_routes(
     (!routes.is_empty()).then_some(routes)
 }
 
-/// 这个应用下每张供应商卡的额度来源（`null` 表示这张卡不查额度）。来源只在后端解析：
-/// 卡片的额度区、套餐后缀都按这份结果画，和托盘用的是同一个 `quota::resolve`。
+/// 供应商列表里的一张卡：卡片本身，连同后端对它的判断。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderCard {
+    pub provider: Provider,
+    /// 这张卡是谁的：是不是官方卡、用哪个账号、按哪种卡画、用量配置入口和默认开关
+    pub identity: CardIdentity,
+    /// 额度来源；`null` 表示这张卡不查额度
+    pub quota_source: Option<QuotaSource>,
+    /// 用量配置弹窗的「测试」查的来源：把额度查询打开后这张卡会查的那份；「测试」拿表单
+    /// 里的值试查的卡为 `null`
+    pub quota_test_source: Option<QuotaSource>,
+}
+
+impl ProviderCard {
+    fn of(app: &AppType, provider: &Provider, runtime: &QuotaRuntime) -> Self {
+        let identity = provider_identity::identify(app, provider, runtime);
+        Self {
+            quota_source: quota::resolve_identified(app, provider, &identity),
+            quota_test_source: quota::resolve_as_enabled(app, provider, runtime),
+            identity,
+            provider: provider.clone(),
+        }
+    }
+}
+
+/// 这个应用下的供应商列表，每张卡带着它的身份和额度来源。卡片的副标题、用量配置入口、
+/// 额度区都按这份结果画，不再读卡上的字段自己判断；身份和来源出自同一次解析，和托盘用
+/// 的是同一个 `provider_identity::identify` / `quota::resolve`。
 #[tauri::command]
-pub async fn get_provider_quota_sources(
+pub async fn get_provider_cards(
     state: State<'_, AppState>,
     app: String,
-) -> Result<IndexMap<String, Option<QuotaSource>>, String> {
+) -> Result<IndexMap<String, ProviderCard>, String> {
     let app_type = AppType::from_str(&app)?;
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -630,11 +658,11 @@ pub async fn get_provider_quota_sources(
         let runtime = QuotaRuntime::load();
         Ok(providers
             .iter()
-            .map(|(id, provider)| (id.clone(), quota::resolve(&app_type, provider, &runtime)))
+            .map(|(id, provider)| (id.clone(), ProviderCard::of(&app_type, provider, &runtime)))
             .collect())
     })
     .await
-    .map_err(|e| format!("读取额度来源任务失败: {e}"))?
+    .map_err(|e| format!("读取供应商列表任务失败: {e}"))?
 }
 
 /// 按这张卡存的用量配置查一次额度（脚本形状的结果），经统一刷新入口取数。
@@ -912,9 +940,7 @@ async fn query_usage_for(
 
     // ── GitHub Copilot 专用路径 ──
     // 新建的 Copilot 反代卡不存用量配置（入口已隐藏），按卡认；托盘按同一规则查它（#10106）。
-    let copilot_proxy =
-        *app_type != AppType::Copilot && provider.is_some_and(|p| p.is_github_copilot());
-    if template_type == usage_template::GITHUB_COPILOT || copilot_proxy {
+    if provider.is_some_and(|p| provider_identity::copilot_evidence(app_type, p).is_some()) {
         // 查哪个 GitHub 账号以来源解析的结果为准；没有就是授权中心的默认账号。和按账号键
         // 刷新是同一次取数，这里只是把结果换成脚本额度区画的那一行
         let account = source.and_then(QuotaSource::script_copilot_account);
@@ -1598,6 +1624,55 @@ mod native_query_credentials_tests {
             team_organization_id: None,
             team_project_id: None,
         }
+    }
+
+    /// 界面按这几个键读每张卡：卡片本身、身份、额度来源、「测试」查的来源。
+    #[test]
+    fn provider_card_serializes_identity_and_sources_next_to_the_provider() {
+        use super::ProviderCard;
+        use crate::services::quota::QuotaRuntime;
+
+        let provider: Provider = serde_json::from_value(json!({
+            "id": "claude-work",
+            "name": "Claude Work",
+            "category": "official",
+            "settingsConfig": { "env": {} },
+            "meta": { "authBinding": {
+                "source": "managed_account",
+                "authProvider": "claude_official",
+                "accountId": "acct-1",
+            } },
+        }))
+        .expect("provider fixture");
+        let card = serde_json::to_value(ProviderCard::of(
+            &AppType::Claude,
+            &provider,
+            &QuotaRuntime::default(),
+        ))
+        .expect("serialize card");
+
+        assert_eq!(card["provider"]["id"], "claude-work");
+        assert_eq!(card["provider"]["settingsConfig"], json!({ "env": {} }));
+        assert_eq!(card["identity"]["kind"], "claudeAccount");
+        assert_eq!(card["identity"]["account"]["accountId"], "acct-1");
+        assert_eq!(
+            card["quotaSource"]["display"],
+            json!({ "kind": "claudeAccount", "accountId": "acct-1" })
+        );
+        // 身份和来源出自同一次解析：来源查的就是身份里的那个号
+        assert_eq!(card["quotaSource"]["key"]["accountId"], "acct-1");
+        assert_eq!(card["quotaTestSource"], card["quotaSource"]);
+        let mut keys: Vec<&str> = card
+            .as_object()
+            .expect("card object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["identity", "provider", "quotaSource", "quotaTestSource"]
+        );
     }
 
     /// 脚本路径查到的结果写进来源解析给出的键：账号的额度不再按供应商另存一份。
