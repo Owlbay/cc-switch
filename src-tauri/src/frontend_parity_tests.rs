@@ -187,6 +187,12 @@ fn backend_constants_match_shared_fixture() {
             (app.as_str().to_string(), json!(scope.map(|s| s.as_str())))
         })
         .collect();
+    let session_provider_label: Map<String, Value> = AppType::all()
+        .map(|app| {
+            let label = crate::services::usage_stats::session_provider_label(&app);
+            (app.as_str().to_string(), json!(label))
+        })
+        .collect();
     let user_agent: Map<String, Value> = USER_AGENT_SAMPLES
         .iter()
         .map(|ua| {
@@ -245,6 +251,7 @@ fn backend_constants_match_shared_fixture() {
             "maxDimension": crate::services::provider::icon::MAX_CUSTOM_ICON_DIMENSION,
         },
         "profileScopeByApp": profile_scope,
+        "sessionProviderLabelByApp": session_provider_label,
         "userAgentValid": user_agent,
         "providerNeedsRouting": routing,
         "appOrder": app_order,

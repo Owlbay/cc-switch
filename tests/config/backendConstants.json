@@ -141,6 +141,26 @@
     "codebuddy": null,
     "zcode": null
   },
+  "sessionProviderLabelByApp": {
+    "claude": "Claude (Session)",
+    "claude-desktop": null,
+    "codex": "Codex (Session)",
+    "gemini": "Gemini (Session)",
+    "grokbuild": "Grok Build (Session)",
+    "opencode": "OpenCode (Session)",
+    "openclaw": null,
+    "hermes": null,
+    "pi": "Pi (Session)",
+    "mcode": "MiniMax Code (Session)",
+    "kimi": "Kimi Code (Session)",
+    "dsh": "DeepSeek Harness (Session)",
+    "agy": "Antigravity (Session)",
+    "omp": "Oh My Pi (Session)",
+    "copilot": "Copilot CLI (Session)",
+    "workbuddy": "WorkBuddy (Session)",
+    "codebuddy": "CodeBuddy (Session)",
+    "zcode": "ZCode (Session)"
+  },
   "userAgentValid": {
     "": true,
     "   ": true,

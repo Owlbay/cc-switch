@@ -3,6 +3,7 @@ import { APP_PROFILE_SCOPE } from "@/components/profiles/scope";
 import { WARN_BELOW_PERCENT } from "@/components/quota/quotaRules";
 import { TIER_I18N_KEYS } from "@/components/quota/subscriptionQuotaLines";
 import { DISPLAY_CURRENCIES } from "@/components/usage/format";
+import { sessionProviderLabel } from "@/components/usage/providerLabel";
 import type { AppId } from "@/lib/api/types";
 import { isValidUserAgentHeader } from "@/lib/userAgent";
 import { orderAppIds } from "@/config/appConfig";
@@ -112,6 +113,14 @@ describe("frontend copies of backend constants", () => {
   it("groups the same apps into profile scopes", () => {
     for (const [app, scope] of Object.entries(backend.profileScopeByApp)) {
       expect(APP_PROFILE_SCOPE[app as AppId] ?? null, app).toBe(scope);
+    }
+  });
+
+  it("names session-log placeholder providers the same way", () => {
+    for (const [app, label] of Object.entries(
+      backend.sessionProviderLabelByApp,
+    )) {
+      expect(sessionProviderLabel(app as AppId), app).toBe(label);
     }
   });
 
