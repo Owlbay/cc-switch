@@ -17,7 +17,7 @@ import {
   useCopilotQuota,
   type CopilotQuotaTier,
 } from "@/lib/query/copilot";
-import { copilotQuotaRows } from "@/components/CopilotQuotaFooter";
+import { copilotQuotaRows } from "@/components/quota/copilotQuotaLines";
 
 const detail = (
   entitlement: number,

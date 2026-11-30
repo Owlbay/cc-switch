@@ -28,11 +28,11 @@ import {
 import {
   quotaFailureReason,
   quotaRows,
-} from "@/components/SubscriptionQuotaFooter";
+} from "@/components/quota/subscriptionQuotaLines";
 import type { SubscriptionQuota } from "@/types/subscription";
 import type { CodebuddyQuota } from "@/lib/api/auth";
 import { useCopilotQuota } from "@/lib/query/copilot";
-import { copilotQuotaRows } from "@/components/CopilotQuotaFooter";
+import { copilotQuotaRows } from "@/components/quota/copilotQuotaLines";
 import {
   useAgyAccountLastQuota,
   useAgyAccountQuota,

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { APP_PROFILE_SCOPE } from "@/components/profiles/scope";
 import { WARN_BELOW_PERCENT } from "@/components/quota/quotaRules";
-import { TIER_I18N_KEYS } from "@/components/SubscriptionQuotaFooter";
+import { TIER_I18N_KEYS } from "@/components/quota/subscriptionQuotaLines";
 import { DISPLAY_CURRENCIES } from "@/components/usage/format";
 import type { AppId } from "@/lib/api/types";
 import { isValidUserAgentHeader } from "@/lib/userAgent";

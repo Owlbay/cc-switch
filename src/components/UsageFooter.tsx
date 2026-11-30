@@ -9,7 +9,7 @@ import {
   tierBreakdown,
   tierLabel,
   tierShortLabel,
-} from "@/components/SubscriptionQuotaFooter";
+} from "@/components/quota/subscriptionQuotaLines";
 import type { QuotaTier } from "@/types/subscription";
 import { QuotaBars, QuotaLines } from "@/components/quota/QuotaLines";
 import { useQuotaDisplay } from "@/components/quota/useQuotaDisplay";
