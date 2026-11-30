@@ -10,26 +10,30 @@
 //! 额度快照只放在这里：`tests::quota_snapshots_stay_in_quota_store` 会在别的文件自己
 //! 攒一份额度缓存时让构建失败。
 //!
+//! 账号被删除 / 登出、卡片关掉或删掉额度查询之后，对应快照经 [`forget_account`]、
+//! [`forget_service_accounts`]、[`forget_unused`] 立即清除。
+//!
 //! “这张卡的额度属于谁”也只在这里解析（[`resolve`]）：托盘、脚本查询的写仓库处、供应商卡片
 //! 用的是同一份结果，`tests::quota_source_is_resolved_only_here` 守着这条边界。
 
 mod failure;
+mod forget;
 mod key;
 mod refresh;
 mod source;
 mod store;
 
+pub use failure::{classify, QuotaFailureKind};
+pub use forget::{forget_account, forget_service_accounts, forget_unused};
 pub use key::{QuotaAccountService, QuotaSourceKey};
 pub use refresh::{
     read, refresh, refresh_interactive, tray_max_age, QuotaRequest, QuotaTrigger,
     TRAY_HOVER_MAX_AGE,
 };
 pub use source::{resolve, QuotaDisplay, QuotaRuntime, QuotaSource};
-// 条目、形状、失败类别是给来源解析、失败分类、统一刷新入口用的，托盘目前只经闭包借用
-#[allow(unused_imports)]
-pub use failure::{classify, QuotaFailureKind, KEEP_LAST_GOOD_MS};
-#[allow(unused_imports)]
-pub use store::{QuotaEntry, QuotaEntrySummary, QuotaRaw, QuotaShape, QuotaStore};
+#[cfg(test)]
+pub use store::QuotaShape;
+pub use store::{QuotaEntrySummary, QuotaRaw, QuotaStore};
 
 #[cfg(test)]
 mod tests {
@@ -325,9 +329,9 @@ mod tests {
         assert!(
             violations.is_empty(),
             "quota snapshots cached outside src/{OWNER_DIR}:\n  {}\n\
-             Read and write quota snapshots through AppState.quota_store \
-             (QuotaStore::put / with_entry / invalidate) keyed by QuotaSourceKey; \
-             do not keep another map of SubscriptionQuota / UsageResult.",
+             Read quota snapshots from AppState.quota_store (quota::read / with_entry) keyed \
+             by QuotaSourceKey and fetch through quota::refresh; do not keep another map of \
+             SubscriptionQuota / UsageResult.",
             violations.join("\n  ")
         );
     }

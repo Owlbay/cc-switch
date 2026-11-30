@@ -576,6 +576,10 @@
         "enabledDescription": "Steuert cc-switch.log; Nutzungsdaten von Anfragen und crash.log sind nicht betroffen",
         "openLog": "Protokoll öffnen",
         "openLogFailed": "Der Speicherort des Protokolls konnte nicht geöffnet werden: {{error}}",
+        "copyQuotaDiagnostics": "Kontingent-Diagnose kopieren",
+        "quotaDiagnosticsCopied": "Kontingent-Diagnose kopiert ({{count}} Snapshots)",
+        "quotaDiagnosticsFailed": "Kontingent-Diagnose konnte nicht kopiert werden: {{error}}",
+        "quotaDiagnosticsHint": "Für die Entwickler kopieren, wenn Tray und Hauptfenster unterschiedliche Kontingente anzeigen. Enthält nur Quelle, Zeitstempel und Fehlerart jedes Kontingent-Snapshots; Konto- und Anbieter-IDs sind maskiert",
         "level": "Protokollstufe",
         "levelDescription": "Die niedrigste auszugebende Protokollstufe festlegen",
         "levels": {

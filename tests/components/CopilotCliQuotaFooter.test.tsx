@@ -2,8 +2,10 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { render as rtlRender, screen } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import CopilotCliQuotaFooter from "@/components/CopilotCliQuotaFooter";
+import { ProviderQuotaFooter } from "@/components/quota/ProviderQuotaFooter";
+import type { ProviderMeta } from "@/types";
 import { createTestQueryClient } from "../utils/testQueryClient";
+import { quotaSource } from "../utils/quotaSource";
 
 const render = (ui: ReactElement) =>
   rtlRender(
@@ -11,6 +13,20 @@ const render = (ui: ReactElement) =>
       {ui}
     </QueryClientProvider>,
   );
+
+/** Copilot CLI 官方卡的额度区：登记表里 `copilotCli` 这一条（自定义渲染）。 */
+const CopilotCliQuotaFooter = ({ meta }: { meta: ProviderMeta }) => (
+  <ProviderQuotaFooter
+    appId="copilot"
+    provider={{
+      id: "copilot-official",
+      name: "Copilot",
+      settingsConfig: {},
+      meta,
+    }}
+    source={quotaSource({ kind: "copilotCli" })}
+  />
+);
 
 const quotaCalls = vi.hoisted(() => [] as Array<string | null>);
 const signedIn = vi.hoisted(() => ({
@@ -44,7 +60,7 @@ vi.mock("@/lib/query/copilot", () => ({
   }),
 }));
 
-describe("CopilotCliQuotaFooter", () => {
+describe("Copilot CLI official card quota", () => {
   beforeEach(() => {
     quotaCalls.length = 0;
     signedIn.value = undefined;

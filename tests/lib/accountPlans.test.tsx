@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { act, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
-import { useAccountQuotaPlans } from "@/lib/query/accountPlans";
+import { useAccountQuotaPlans } from "@/components/quota/quotaRegistry";
 
 function setup() {
   const client = new QueryClient();
@@ -16,7 +16,7 @@ describe("useAccountQuotaPlans", () => {
   it("reads each account's plan from its quota cache", () => {
     const { client, wrapper } = setup();
     const { result } = renderHook(
-      () => useAccountQuotaPlans("codex_oauth", ["a", "b"]),
+      () => useAccountQuotaPlans("codex", ["a", "b"]),
       { wrapper },
     );
     expect(result.current).toEqual({});
@@ -33,10 +33,9 @@ describe("useAccountQuotaPlans", () => {
 
   it("keeps the last plan when a refresh fails", () => {
     const { client, wrapper } = setup();
-    const { result } = renderHook(
-      () => useAccountQuotaPlans("xai_oauth", ["a"]),
-      { wrapper },
-    );
+    const { result } = renderHook(() => useAccountQuotaPlans("xai", ["a"]), {
+      wrapper,
+    });
     act(() => {
       client.setQueryData(["xai_oauth", "quota", "a"], {
         success: true,
@@ -55,21 +54,23 @@ describe("useAccountQuotaPlans", () => {
     expect(result.current).toEqual({});
   });
 
-  it("uses the picker for services with their own shape", () => {
+  it("uses the registered picker for services with their own shape", () => {
     const { client, wrapper } = setup();
     client.setQueryData(["copilot", "quota", "a"], {
       success: true,
       plan: "Max",
     });
-    const { result } = renderHook(
-      () =>
-        useAccountQuotaPlans(
-          "copilot",
-          ["a"],
-          (data) => (data as { plan: string | null }).plan,
-        ),
+    client.setQueryData(["workbuddy-account-quota", "w"], {
+      snapshot: { planName: "体验版" },
+    });
+    const copilot = renderHook(() => useAccountQuotaPlans("copilot", ["a"]), {
+      wrapper,
+    });
+    expect(copilot.result.current).toEqual({ a: "Max" });
+    const workbuddy = renderHook(
+      () => useAccountQuotaPlans("workbuddy", ["w"]),
       { wrapper },
     );
-    expect(result.current).toEqual({ a: "Max" });
+    expect(workbuddy.result.current).toEqual({ w: "体验版" });
   });
 });

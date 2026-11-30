@@ -15,6 +15,7 @@ import {
   type QuotaDisplay,
   type QuotaLine,
 } from "@/components/quota/quotaRules";
+import type { QuotaView } from "@/components/quota/quotaView";
 
 export const WORKBUDDY_QUOTA_KEY = ["workbuddy-account-quota"] as const;
 
@@ -278,6 +279,66 @@ export function workbuddyCardLines(
   }
   if (quota.unavailable === "failed") {
     return failedLines(t, quota.error || t("workbuddy.quota.unavailable"));
+  }
+  return null;
+}
+
+/**
+ * 授权中心账号行的额度列：一行「套餐名  额度条  剩余积分」，悬停写全剩余 / 总量 / 已用；
+ * 显示的是上次结果时悬停说明原因。还没有结果时：当前号且 WorkBuddy 没运行给一句提示，
+ * 查询失败写「额度没查到」，其余不显示。`planInLabel`：行标签用套餐名；授权中心把套餐放在
+ * 账号第二行，传 false 只写「积分」。
+ */
+export function workbuddyAccountView(
+  t: TFunction,
+  quota: WorkBuddyQuota,
+  locale: string,
+  display: QuotaDisplay = "left",
+  planInLabel = true,
+): QuotaView {
+  const credits = workbuddyCreditsLine(t, quota, locale, display);
+  if (credits) {
+    const expiry = workbuddyExpiryLine(t, quota, locale);
+    return {
+      kind: "rows",
+      rows: [
+        {
+          label:
+            (planInLabel ? credits.planName : undefined) ??
+            t("workbuddy.quota.credits"),
+          line: credits.line,
+        },
+        ...(expiry
+          ? [{ label: t("workbuddy.quota.expiry"), line: expiry }]
+          : []),
+      ],
+    };
+  }
+  if (quota.unavailable === "not_running" && quota.current) {
+    const caption = t("workbuddy.quota.openToQuery");
+    return {
+      kind: "rows",
+      rows: [
+        {
+          label: t("workbuddy.quota.credits"),
+          line: {
+            key: "workbuddy_not_running",
+            left: Infinity,
+            tone: "muted",
+            text: caption,
+            caption,
+            value: "",
+            detail: t("workbuddy.quota.onlyWhileRunning"),
+          },
+        },
+      ],
+    };
+  }
+  if (quota.unavailable === "failed") {
+    return {
+      kind: "failed",
+      reason: quota.error || t("workbuddy.quota.unavailable"),
+    };
   }
   return null;
 }

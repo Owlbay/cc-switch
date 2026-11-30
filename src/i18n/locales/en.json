@@ -576,6 +576,10 @@
         "enabledDescription": "Controls cc-switch.log; request usage records and crash.log are unaffected",
         "openLog": "Open log",
         "openLogFailed": "Failed to open the log location: {{error}}",
+        "copyQuotaDiagnostics": "Copy quota diagnostics",
+        "quotaDiagnosticsCopied": "Quota diagnostics copied ({{count}} snapshots)",
+        "quotaDiagnosticsFailed": "Failed to copy quota diagnostics: {{error}}",
+        "quotaDiagnosticsHint": "Copy this for the developers when the tray and the main window show different quotas. It only lists each quota snapshot's source, timestamps and failure kind; account and provider IDs are masked",
         "level": "Log Level",
         "levelDescription": "Set the minimum log level to output",
         "levels": {

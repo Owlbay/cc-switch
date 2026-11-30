@@ -33,22 +33,19 @@ vi.mock("@/components/ProviderIcon", () => ({
 }));
 
 vi.mock("@/components/UsageFooter", () => ({ default: () => null }));
-vi.mock("@/components/SubscriptionQuotaFooter", () => ({
-  default: (props: unknown) => {
-    subscriptionQuotaFooterProps(props);
-    return <div>grok-cli-quota</div>;
-  },
-}));
-vi.mock("@/components/CopilotQuotaFooter", () => ({ default: () => null }));
-vi.mock("@/components/CopilotCliQuotaFooter", () => ({
-  default: () => null,
-}));
-vi.mock("@/components/CodexOauthQuotaFooter", () => ({ default: () => null }));
-vi.mock("@/components/XaiOauthQuotaFooter", () => ({
-  default: (props: unknown) => {
-    xaiQuotaFooterProps(props);
-    return <div>xai-oauth-quota</div>;
-  },
+vi.mock("@/components/quota/ProviderQuotaFooter", async () => ({
+  ProviderQuotaFooter: (
+    await import("../utils/quotaFooterMock")
+  ).quotaFooterByKind({
+    clientLogin: (call) => {
+      subscriptionQuotaFooterProps(call);
+      return <div>grok-cli-quota</div>;
+    },
+    xaiAccount: (call) => {
+      xaiQuotaFooterProps(call);
+      return <div>xai-oauth-quota</div>;
+    },
+  }),
 }));
 
 vi.mock("@/lib/query/failover", () => ({

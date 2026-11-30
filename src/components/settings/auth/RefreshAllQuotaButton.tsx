@@ -8,22 +8,20 @@ import {
 } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { ManagedAuthStatus } from "@/lib/api/auth";
 import { DSH_ACCOUNT_STATUS_KEY } from "@/components/providers/DshAccount";
-import { WORKBUDDY_QUOTA_KEY } from "@/components/providers/workbuddyQuota";
-import { agyAuthStatusQuery } from "@/lib/query/subscription";
+import {
+  isAccountQuotaQueryKey,
+  isRefreshableAccountQuota,
+} from "@/components/quota/quotaRegistry";
 import { refreshQuotaManually } from "@/lib/query/quotaPolicy";
 
-/** 授权中心各组账号行的额度缓存：`[服务, "quota", 账号]` */
-const QUOTA_SERVICES = new Set([
-  "claude_official",
-  "copilot",
-  "codex_oauth",
-  "xai_oauth",
-  "kimi_oauth",
-  "agy_oauth",
-  "codebuddy_oauth",
-]);
+/** 授权中心账号行的额度（各服务的查询键在额度登记表里），再加 DeepSeek 账号的余额。 */
+function isAccountQuotaQuery({ queryKey }: Query): boolean {
+  return (
+    queryKey[0] === DSH_ACCOUNT_STATUS_KEY[0] ||
+    isAccountQuotaQueryKey(queryKey)
+  );
+}
 
 /**
  * 当前页面上（有组件在用）的账号额度。只手动查询时这些 query 是 disabled 的，
@@ -33,35 +31,10 @@ function isShownAccountQuotaQuery(
   query: Query,
   queryClient: QueryClient,
 ): boolean {
+  if (query.getObserversCount() === 0) return false;
   return (
-    query.getObserversCount() > 0 &&
-    isAccountQuotaQuery(query) &&
-    !isNonCurrentAgyQuotaQuery(query, queryClient)
-  );
-}
-
-/** Antigravity 只能查 agy 当前登着的号；登录状态已知时，非当前号直接跳过，免得多读钥匙串。 */
-function isNonCurrentAgyQuotaQuery(
-  query: Query,
-  queryClient: QueryClient,
-): boolean {
-  const [service, kind, accountId] = query.queryKey;
-  if (service !== "agy_oauth" || kind !== "quota") return false;
-  const status = queryClient.getQueryData<ManagedAuthStatus>(
-    agyAuthStatusQuery.queryKey,
-  );
-  if (!status) return false;
-  return status.default_account_id !== accountId;
-}
-
-function isAccountQuotaQuery({ queryKey }: Query): boolean {
-  const [service, kind] = queryKey;
-  if (service === DSH_ACCOUNT_STATUS_KEY[0]) return true;
-  if (service === WORKBUDDY_QUOTA_KEY[0]) return true;
-  return (
-    typeof service === "string" &&
-    QUOTA_SERVICES.has(service) &&
-    kind === "quota"
+    query.queryKey[0] === DSH_ACCOUNT_STATUS_KEY[0] ||
+    isRefreshableAccountQuota(query.queryKey, queryClient)
   );
 }
 

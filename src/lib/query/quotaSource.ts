@@ -12,8 +12,6 @@ import {
 } from "@/lib/api/subscription";
 import type { AppId } from "@/lib/api/types";
 import type { ManagedAuthStatus } from "@/lib/api/auth";
-import type { CopilotQuota } from "./copilot";
-import { subscriptionKeys } from "./subscription";
 
 const QUOTA_SOURCES = "quotaSources";
 
@@ -31,7 +29,7 @@ export const providerQuotaSourcesQueryOptions = (appId: AppId) => ({
 });
 
 /**
- * 这张卡的额度来源，后端解析好的：额度区用哪个组件、套餐读哪份缓存都看它。
+ * 这张卡的额度来源，后端解析好的：额度区按哪种方式展示、套餐读哪份缓存都看它（见额度登记表）。
  * 还没查到、或这张卡不查额度时为 null（额度区不显示）。
  */
 export function useProviderQuotaSource(
@@ -51,44 +49,6 @@ export function invalidateProviderQuotaSources(queryClient: QueryClient) {
     predicate: (query) =>
       query.queryKey[0] === "providers" && query.queryKey[2] === QUOTA_SOURCES,
   });
-}
-
-const copilotPlan = (data: unknown) => (data as CopilotQuota).plan;
-
-/**
- * 副标题末尾的套餐读哪个额度查询的缓存（键和各额度组件用的一致）；没有套餐可读时为 null。
- * Claude 默认登录的套餐另有来源，不在这里。
- */
-export function quotaPlanQuery(
-  appId: AppId,
-  source: ProviderQuotaSource | null,
-): { queryKey: QueryKey; pick?: (data: unknown) => string | null } | null {
-  const display = source?.display;
-  switch (display?.kind) {
-    case "copilot":
-      return {
-        queryKey: ["copilot", "quota", display.accountId ?? "default"],
-        pick: copilotPlan,
-      };
-    case "codexAccount":
-      return {
-        queryKey: ["codex_oauth", "quota", display.accountId ?? "default"],
-      };
-    case "xaiAccount":
-      return {
-        queryKey: ["xai_oauth", "quota", display.accountId ?? "default"],
-      };
-    case "kimi":
-      return { queryKey: ["kimi_oauth", "quota", display.accountId] };
-    case "agyAccount":
-      return { queryKey: ["agy_oauth", "quota", display.accountId] };
-    case "clientLogin":
-      return appId === "claude"
-        ? null
-        : { queryKey: subscriptionKeys.quota(appId) };
-    default:
-      return null;
-  }
 }
 
 /** 授权中心一个服务的账号状态里，会改变额度来源的部分：有哪些号、默认是哪个。 */

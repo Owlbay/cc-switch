@@ -10,24 +10,15 @@ import type { AppId } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { ProviderIconBox } from "@/components/ProviderIconBox";
 import { HoverTip } from "@/components/ui/hover-tip";
-import UsageFooter from "@/components/UsageFooter";
-import SubscriptionQuotaFooter from "@/components/SubscriptionQuotaFooter";
-import CopilotCliQuotaFooter from "@/components/CopilotCliQuotaFooter";
-import CopilotQuotaFooter from "@/components/CopilotQuotaFooter";
-import CodexOauthQuotaFooter from "@/components/CodexOauthQuotaFooter";
-import XaiOauthQuotaFooter from "@/components/XaiOauthQuotaFooter";
-import AgyAccountQuotaFooter from "@/components/AgyAccountQuotaFooter";
 import { ClaudeBoundAccountLine } from "@/components/providers/forms/ClaudeOfficialSection";
 import { GrokBoundAccountLine } from "@/components/providers/forms/GrokOfficialAccount";
-import ClaudeAccountQuotaFooter from "@/components/ClaudeAccountQuotaFooter";
 import { claudePlanLabel } from "@/lib/claudePlan";
 import { useClaudeDefaultPlan } from "@/lib/query/subscription";
 import { useQuotaPlan } from "@/lib/query/accountPlans";
-import {
-  quotaPlanQuery,
-  useProviderQuotaSource,
-} from "@/lib/query/quotaSource";
-import KimiAccountQuotaFooter from "@/components/KimiAccountQuotaFooter";
+import UsageFooter from "@/components/UsageFooter";
+import { useProviderQuotaSource } from "@/lib/query/quotaSource";
+import { ProviderQuotaFooter } from "@/components/quota/ProviderQuotaFooter";
+import { quotaCardPlanQuery } from "@/components/quota/quotaRegistry";
 import { PROVIDER_TYPES } from "@/config/constants";
 import {
   extractCodexExperimentalBearerToken,
@@ -52,11 +43,9 @@ import { useUsageQuery } from "@/lib/query/queries";
 import { resolveProviderIcon } from "@/utils/providerIcon";
 import { isWorkBuddyOfficial } from "@/components/providers/workbuddyOfficial";
 import { WorkBuddyOfficialAccountLine } from "@/components/providers/WorkBuddyOfficialAccountLine";
-import { WorkBuddyQuotaFooter } from "@/components/providers/WorkBuddyQuotaFooter";
 import {
   AgyOfficialSubtitle,
   CodebuddyOfficialAccountLine,
-  CodebuddyOfficialQuota,
   CodexOauthAccountLine,
   CopilotAccountSubtitle,
   XaiAccountSubtitle,
@@ -271,7 +260,7 @@ export function ProviderCard({
     return true;
   }, [provider.notes, displayUrl, fallbackUrlText]);
 
-  // 额度属于谁、用哪个额度组件、套餐读哪份缓存，都由后端解析好下发；这里只管怎么画。
+  // 额度属于谁、按哪种方式展示都由后端解析好下发；怎么查、怎么画、套餐读哪份缓存在额度登记表里。
   // 还没查到时为 null：先不画额度区，不猜。
   const quotaSource = useProviderQuotaSource(appId, provider.id);
   const quotaDisplay = quotaSource?.display ?? null;
@@ -337,7 +326,7 @@ export function ProviderCard({
     : null;
   // 副标题末尾的套餐：读右边额度那个查询的缓存，额度查到才有。
   // Claude 官方卡另有写法（claudeDefaultPlanLabel / ClaudeBoundAccountLine）
-  const planQuery = quotaPlanQuery(appId, quotaSource);
+  const planQuery = quotaCardPlanQuery(appId, quotaSource);
   const quotaPlan = useQuotaPlan(planQuery?.queryKey ?? null, planQuery?.pick);
   const subtitlePlan = claudeDefaultPlanLabel ?? quotaPlan;
   const planSuffix = (className = "-ms-1") =>
@@ -432,99 +421,26 @@ export function ProviderCard({
     xaiSubtitle
   );
   const renderQuota = () => {
-    if (!quotaSource || !quotaDisplay) return null;
-    const autoQueryMinutes = quotaSource.autoQueryMinutes;
-    switch (quotaDisplay.kind) {
-      case "copilotCli":
-        return (
-          <CopilotCliQuotaFooter meta={provider.meta} isCurrent={isCurrent} />
-        );
-      case "copilot":
-        return (
-          <CopilotQuotaFooter
-            meta={provider.meta}
-            inline={true}
-            isCurrent={isCurrent}
-          />
-        );
-      case "codexAccount":
-        return (
-          <CodexOauthQuotaFooter
-            meta={provider.meta}
-            inline={true}
-            isCurrent={isCurrent}
-            autoQueryInterval={autoQueryMinutes ?? undefined}
-          />
-        );
-      case "xaiAccount":
-        return (
-          <XaiOauthQuotaFooter
-            meta={provider.meta}
-            inline={true}
-            isCurrent={isCurrent}
-            autoQueryInterval={autoQueryMinutes ?? undefined}
-          />
-        );
-      case "workbuddy":
-        // 官方登录卡的额度按卡上绑定的账号查（只有 WorkBuddy 运行时当前账号能刷新）
-        return <WorkBuddyQuotaFooter provider={provider} />;
-      case "codebuddy":
-        return <CodebuddyOfficialQuota accountId={quotaDisplay.accountId} />;
-      case "kimi":
-        // 每张 Kimi 官方卡就是授权中心里的一个账号，额度按卡上那个号查
-        return (
-          <KimiAccountQuotaFooter
-            accountId={quotaDisplay.accountId}
-            name={provider.name}
-            inline={true}
-            isCurrent={isCurrent}
-          />
-        );
-      case "claudeAccount":
-        return (
-          <ClaudeAccountQuotaFooter
-            accountId={quotaDisplay.accountId}
-            inline={true}
-            isCurrent={isCurrent}
-            autoQueryInterval={autoQueryMinutes ?? undefined}
-          />
-        );
-      case "agyAccount":
-        return (
-          <AgyAccountQuotaFooter
-            accountId={quotaDisplay.accountId}
-            inline={true}
-            isCurrent={isCurrent}
-            autoQueryInterval={autoQueryMinutes ?? undefined}
-          />
-        );
-      case "clientLogin":
-        return (
-          <SubscriptionQuotaFooter
-            appId={appId}
-            inline={true}
-            isCurrent={isCurrent}
-            autoQueryInterval={autoQueryMinutes ?? undefined}
-          />
-        );
-      case "script":
-        return hasMultiplePlans ? (
-          <span className="text-caption text-fg-2">
-            {t("usage.multiplePlans", {
-              count: usage?.data?.length || 0,
-              defaultValue: `${usage?.data?.length || 0} 个套餐`,
-            })}
-          </span>
-        ) : (
-          <UsageFooter
-            provider={provider}
-            providerId={provider.id}
-            appId={appId}
-            usageEnabled={true}
-            inline={true}
-          />
-        );
+    if (!quotaSource) return null;
+    // 多套餐的脚本额度：卡片上只写个数，各套餐在下面展开
+    if (hasMultiplePlans) {
+      return (
+        <span className="text-caption text-fg-2">
+          {t("usage.multiplePlans", {
+            count: usage?.data?.length || 0,
+            defaultValue: `${usage?.data?.length || 0} 个套餐`,
+          })}
+        </span>
+      );
     }
+    return (
+      <ProviderQuotaFooter
+        appId={appId}
+        provider={provider}
+        source={quotaSource}
+        isCurrent={isCurrent}
+      />
+    );
   };
 
   return (

@@ -34,17 +34,16 @@ vi.mock("@/components/ProviderIcon", () => ({
 }));
 
 vi.mock("@/components/UsageFooter", () => ({ default: () => null }));
-vi.mock("@/components/SubscriptionQuotaFooter", () => ({
-  default: () => null,
+vi.mock("@/components/quota/ProviderQuotaFooter", async () => ({
+  ProviderQuotaFooter: (
+    await import("../utils/quotaFooterMock")
+  ).quotaFooterByKind({
+    codexAccount: (call) => {
+      codexQuotaFooterProps(call);
+      return <div>codex-oauth-quota</div>;
+    },
+  }),
 }));
-vi.mock("@/components/CopilotQuotaFooter", () => ({ default: () => null }));
-vi.mock("@/components/CodexOauthQuotaFooter", () => ({
-  default: (props: unknown) => {
-    codexQuotaFooterProps(props);
-    return <div>codex-oauth-quota</div>;
-  },
-}));
-vi.mock("@/components/XaiOauthQuotaFooter", () => ({ default: () => null }));
 
 vi.mock("@/lib/query/failover", () => ({
   useProviderHealth: () => ({ data: undefined }),

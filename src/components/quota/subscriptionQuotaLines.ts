@@ -13,7 +13,7 @@ import {
 
 /**
  * 订阅额度（SubscriptionQuota）→ 额度行的纯转换：档名映射、卡片上的分组合并、失败原因。
- * 不含渲染，供各 Footer 组件和登录中心的账号额度共用。
+ * 不含渲染；卡片额度区和授权中心的账号额度列都经 `subscriptionQuotaView` 用它。
  */
 /** 已知 tier 名称的显示映射（官方订阅 + Token Plan 共用） */
 export const TIER_I18N_KEYS: Record<string, string> = {

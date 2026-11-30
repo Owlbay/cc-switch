@@ -24,14 +24,16 @@ vi.mock("@/components/providers/ProviderCardActions", () => ({
 }));
 vi.mock("@/components/ProviderIcon", () => ({ ProviderIcon: () => null }));
 vi.mock("@/components/UsageFooter", () => ({ default: () => null }));
-vi.mock("@/components/SubscriptionQuotaFooter", () => ({
-  default: () => <div>default-login-quota</div>,
-}));
-vi.mock("@/components/ClaudeAccountQuotaFooter", () => ({
-  default: (props: unknown) => {
-    claudeQuotaProps(props);
-    return <div>claude-account-quota</div>;
-  },
+vi.mock("@/components/quota/ProviderQuotaFooter", async () => ({
+  ProviderQuotaFooter: (
+    await import("../utils/quotaFooterMock")
+  ).quotaFooterByKind({
+    clientLogin: () => <div>default-login-quota</div>,
+    claudeAccount: (call) => {
+      claudeQuotaProps(call);
+      return <div>claude-account-quota</div>;
+    },
+  }),
 }));
 vi.mock("@/components/providers/forms/ClaudeOfficialSection", () => ({
   ClaudeBoundAccountLine: (props: { showPlan?: boolean }) => {

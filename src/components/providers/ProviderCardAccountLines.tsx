@@ -7,7 +7,6 @@ import {
   managedAuthStatusQuery,
   xaiAuthStatusQuery,
 } from "@/lib/query/managedAuth";
-import CodebuddyAccountQuotaFooter from "@/components/CodebuddyAccountQuotaFooter";
 import { codebuddyRegion } from "@/components/providers/forms/CodebuddyLogin";
 
 function useResolvedAgyAccount(boundAccountId: string | null) {
@@ -135,24 +134,6 @@ export function CodebuddyOfficialAccountLine({
       )}
     </div>
   );
-}
-
-/** CodeBuddy 官方登录卡右侧额度列，与副标题共用同一份 React Query 缓存。 */
-export function CodebuddyOfficialQuota({
-  accountId,
-}: {
-  accountId: string | null;
-}) {
-  const { data } = useQuery(managedAuthStatusQuery("codebuddy_oauth"));
-  const account = accountId
-    ? data?.accounts.find((item) => item.id === accountId)
-    : undefined;
-
-  if (!account || account.requires_reauth) {
-    return null;
-  }
-
-  return <CodebuddyAccountQuotaFooter accountId={account.id} />;
 }
 
 /** 绑定托管 Codex OAuth 账号的卡片副标题。 */

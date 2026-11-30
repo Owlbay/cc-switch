@@ -14,18 +14,17 @@ vi.mock("@/components/providers/ProviderCardActions", () => ({
 }));
 vi.mock("@/components/ProviderIcon", () => ({ ProviderIcon: () => null }));
 vi.mock("@/components/UsageFooter", () => ({ default: () => null }));
-vi.mock("@/components/SubscriptionQuotaFooter", () => ({
-  default: ({ appId }: { appId: string }) => (
-    <span data-testid="subscription-quota">{appId}</span>
-  ),
-}));
-vi.mock("@/components/CopilotQuotaFooter", () => ({ default: () => null }));
-vi.mock("@/components/CodexOauthQuotaFooter", () => ({ default: () => null }));
-vi.mock("@/components/XaiOauthQuotaFooter", () => ({ default: () => null }));
-vi.mock("@/components/AgyAccountQuotaFooter", () => ({
-  default: ({ accountId }: { accountId: string }) => (
-    <span data-testid="agy-account-quota">{accountId}</span>
-  ),
+vi.mock("@/components/quota/ProviderQuotaFooter", async () => ({
+  ProviderQuotaFooter: (
+    await import("../utils/quotaFooterMock")
+  ).quotaFooterByKind({
+    clientLogin: ({ appId }) => (
+      <span data-testid="subscription-quota">{appId}</span>
+    ),
+    agyAccount: ({ accountId }) => (
+      <span data-testid="agy-account-quota">{accountId}</span>
+    ),
+  }),
 }));
 const platform = vi.hoisted(() => ({ mac: false, linux: false }));
 vi.mock("@/lib/platform", async (importOriginal) => ({

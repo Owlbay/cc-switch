@@ -1,10 +1,7 @@
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { AppId } from "@/lib/api/types";
-import type { ManagedAuthProvider, ManagedAuthStatus } from "@/lib/api/auth";
-import type {
-  QuotaAccountService,
-  QuotaSourceKey,
-} from "@/lib/api/subscription";
+import type { ManagedAuthStatus } from "@/lib/api/auth";
+import type { QuotaSourceKey } from "@/lib/api/subscription";
 import type { UsageResult } from "@/types";
 import type {
   ClaudeAccountQuota,
@@ -13,6 +10,7 @@ import type {
 import { usageKeys } from "@/lib/query/usage";
 import { subscriptionKeys } from "@/lib/query/subscription";
 import { managedAuthStatusQueryKey } from "@/lib/query/managedAuth";
+import { accountQuotaRegistration } from "@/components/quota/quotaRegistry";
 import { useTauriEvent } from "./useTauriEvent";
 
 /**
@@ -35,23 +33,6 @@ type UsageCacheUpdatedPayload =
     }
   // CodeBuddy、WorkBuddy 不在托盘里，只有界面自己的查询会写它们的键：结果已经随命令返回
   | { kind: "codebuddy" | "workbuddy"; key?: QuotaSourceKey; data: unknown };
-
-/**
- * 订阅额度形状的账号服务在界面查询缓存里的前缀（`[前缀, "quota", 账号]`），以及它在授权
- * 中心的名字（没绑账号的卡用 `"default"` 当账号，跟着默认账号走）。
- */
-const ACCOUNT_QUERIES: Partial<
-  Record<
-    QuotaAccountService,
-    { prefix: string; authProvider?: ManagedAuthProvider }
-  >
-> = {
-  codex: { prefix: "codex_oauth", authProvider: "codex_oauth" },
-  xai: { prefix: "xai_oauth", authProvider: "xai_oauth" },
-  agy: { prefix: "agy_oauth" },
-  kimi: { prefix: "kimi_oauth" },
-  claude: { prefix: "claude_official" },
-};
 
 /**
  * 托盘替界面查的时候不问套餐名（少一次请求）：新结果没带、缓存里那份有，就留着缓存里的。
@@ -79,24 +60,26 @@ function syncSubscription(
     return;
   }
   if (key.kind !== "account") return;
-  const target = ACCOUNT_QUERIES[key.service];
-  if (!target) return;
+  // 账号额度在界面查询缓存里的键和登记表里的一致
+  const { keyPrefix, defaultAccountOf } = accountQuotaRegistration(
+    key.service,
+  ).account;
   if (key.service === "claude") {
     // 这条缓存的结果带着账号的套餐：额度换新的，套餐留着
     queryClient.setQueryData<ClaudeAccountQuota>(
-      [target.prefix, "quota", key.accountId],
+      [...keyPrefix, key.accountId],
       (previous) => ({ ...keepPlanName(data, previous), plan: previous?.plan }),
     );
     return;
   }
-  write([target.prefix, "quota", key.accountId]);
+  write([...keyPrefix, key.accountId]);
   // 没绑账号、跟着默认账号走的卡用的是 "default" 这条缓存
-  if (!target.authProvider) return;
+  if (!defaultAccountOf) return;
   const status = queryClient.getQueryData<ManagedAuthStatus>(
-    managedAuthStatusQueryKey(target.authProvider),
+    managedAuthStatusQueryKey(defaultAccountOf),
   );
   if (status?.default_account_id === key.accountId) {
-    write([target.prefix, "quota", "default"]);
+    write([...keyPrefix, "default"]);
   }
 }
 

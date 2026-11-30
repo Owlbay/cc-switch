@@ -596,7 +596,8 @@ pub async fn refresh_interactive(
 mod tests {
     use super::*;
     use crate::provider::UsageResult;
-    use crate::services::quota::{QuotaFailureKind, KEEP_LAST_GOOD_MS};
+    use crate::services::quota::failure::KEEP_LAST_GOOD_MS;
+    use crate::services::quota::QuotaFailureKind;
     use crate::services::subscription::{CredentialStatus, SubscriptionQuota};
     use std::sync::atomic::{AtomicUsize, Ordering};
 

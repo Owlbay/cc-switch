@@ -16,7 +16,7 @@ import {
   useCodebuddyAccountQuota,
 } from "@/lib/query/subscription";
 import { useWorkBuddyAccountQuota } from "@/components/providers/workbuddyQuota";
-import { SubscriptionQuotaView } from "@/components/SubscriptionQuotaFooter";
+import { SubscriptionQuotaView } from "../utils/SubscriptionQuotaView";
 import { AutoQuotaToggle } from "@/components/settings/auth/AutoQuotaToggle";
 import { RefreshAllQuotaButton } from "@/components/settings/auth/RefreshAllQuotaButton";
 import zh from "@/i18n/locales/zh.json";

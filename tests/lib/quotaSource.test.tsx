@@ -6,10 +6,10 @@ import { describe, expect, it } from "vitest";
 import type { ManagedAuthStatus } from "@/lib/api";
 import {
   providerQuotaSourcesQueryOptions,
-  quotaPlanQuery,
   useProviderQuotaSource,
   useQuotaSourceSync,
 } from "@/lib/query/quotaSource";
+import { quotaCardPlanQuery } from "@/components/quota/quotaRegistry";
 import { server } from "../msw/server";
 import { createTestQueryClient } from "../utils/testQueryClient";
 import { quotaSource } from "../utils/quotaSource";
@@ -39,12 +39,12 @@ const status = (
   })),
 });
 
-describe("quotaPlanQuery", () => {
+describe("quotaCardPlanQuery", () => {
   it("reads the plan from the same cache entry the quota component fills", () => {
     const key = (
       display: Parameters<typeof quotaSource>[0],
       appId = "claude" as const,
-    ) => quotaPlanQuery(appId, quotaSource(display))?.queryKey ?? null;
+    ) => quotaCardPlanQuery(appId, quotaSource(display))?.queryKey ?? null;
 
     expect(key({ kind: "copilot", accountId: "gh-1" })).toEqual([
       "copilot",
@@ -78,32 +78,32 @@ describe("quotaPlanQuery", () => {
       "sub-b",
     ]);
     expect(
-      quotaPlanQuery("grokbuild", quotaSource({ kind: "clientLogin" }))
+      quotaCardPlanQuery("grokbuild", quotaSource({ kind: "clientLogin" }))
         ?.queryKey,
     ).toEqual(["subscription", "quota", "grokbuild"]);
   });
 
   it("has no plan to read for Claude's default login, scripts, or no source", () => {
-    expect(quotaPlanQuery("claude", quotaSource({ kind: "clientLogin" }))).toBe(
-      null,
-    );
     expect(
-      quotaPlanQuery(
+      quotaCardPlanQuery("claude", quotaSource({ kind: "clientLogin" })),
+    ).toBe(null);
+    expect(
+      quotaCardPlanQuery(
         "claude",
         quotaSource({ kind: "claudeAccount", accountId: "a" }),
       ),
     ).toBe(null);
     expect(
-      quotaPlanQuery(
+      quotaCardPlanQuery(
         "claude",
         quotaSource({ kind: "script", multiPlan: true }),
       ),
     ).toBe(null);
-    expect(quotaPlanQuery("claude", null)).toBe(null);
+    expect(quotaCardPlanQuery("claude", null)).toBe(null);
   });
 
   it("picks the Copilot plan from its own quota shape", () => {
-    const query = quotaPlanQuery(
+    const query = quotaCardPlanQuery(
       "claude",
       quotaSource({ kind: "copilot", accountId: null }),
     );

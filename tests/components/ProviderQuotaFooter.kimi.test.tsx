@@ -1,9 +1,10 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import KimiAccountQuotaFooter from "@/components/KimiAccountQuotaFooter";
+import { ProviderQuotaFooter } from "@/components/quota/ProviderQuotaFooter";
 import { kimiOAuthApi } from "@/lib/api/kimiOAuth";
 import { createTestQueryClient } from "../utils/testQueryClient";
+import { quotaSource } from "../utils/quotaSource";
 
 vi.mock("@/lib/api/kimiOAuth", () => ({
   kimiOAuthApi: { status: vi.fn(), quota: vi.fn() },
@@ -21,22 +22,23 @@ const account = {
   primary: false,
 };
 
-function renderFooter(name: string, inline = false) {
+/** Kimi 官方卡的额度区：登记表里 `kimi` 这一条经通用额度区画出来。 */
+function renderFooter(name: string) {
   const client = createTestQueryClient();
   const invalidate = vi.spyOn(client, "invalidateQueries");
   render(
     <QueryClientProvider client={client}>
-      <KimiAccountQuotaFooter
-        accountId={account.id}
-        name={name}
-        inline={inline}
+      <ProviderQuotaFooter
+        appId="kimi"
+        provider={{ id: account.id, name, settingsConfig: {} }}
+        source={quotaSource({ kind: "kimi", accountId: account.id })}
       />
     </QueryClientProvider>,
   );
   return invalidate;
 }
 
-describe("KimiAccountQuotaFooter", () => {
+describe("Kimi official card quota", () => {
   beforeEach(() => {
     vi.mocked(kimiOAuthApi.quota).mockResolvedValue({
       tool: "kimi",
@@ -83,14 +85,14 @@ describe("KimiAccountQuotaFooter", () => {
       error: null,
       queriedAt: 0,
     });
-    renderFooter(account.name, true);
+    renderFooter(account.name);
     expect(
       await screen.findByText("kimi.oauth.noSubscription"),
     ).toBeInTheDocument();
   });
 
   it("stays silent when the account has no login on this device", async () => {
-    renderFooter(account.name, true);
+    renderFooter(account.name);
     await waitFor(() => expect(kimiOAuthApi.quota).toHaveBeenCalled());
     expect(
       screen.queryByText("kimi.oauth.noSubscription"),

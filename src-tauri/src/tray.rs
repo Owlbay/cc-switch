@@ -3097,7 +3097,7 @@ pub fn handle_tray_icon_event(tray: &TrayIcon, event: TrayIconEvent) {
         }
     }
     match &event {
-        // 鼠标悬停/点击到托盘图标时，后台异步刷新用量缓存，
+        // 鼠标悬停/点击到托盘图标时，后台异步刷新额度快照，
         // 让用户下一次（或快速打开菜单的那一刻）看到较新的数字。
         // refresh_all_usage_in_tray 内部有 10 秒防抖。
         TrayIconEvent::Enter { .. } | TrayIconEvent::Click { .. } => {

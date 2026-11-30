@@ -19,7 +19,7 @@ fn now() -> chrono::DateTime<chrono::Local> {
 }
 
 /// 授权中心里一个账号都没有时，这张卡在托盘上的来源键。
-fn tray_usage_source(app: &AppType, provider: &Provider) -> Option<QuotaSourceKey> {
+fn resolved_key(app: &AppType, provider: &Provider) -> Option<QuotaSourceKey> {
     tray_usage_key(app, provider, &QuotaRuntime::default())
 }
 
@@ -451,7 +451,7 @@ fn copilot_proxy_without_usage_config_still_shows_quota_in_tray() {
 
     // 授权中心里一个 GitHub 账号都没有：不编账号 id，仍走 Copilot 查询路径、按供应商存
     assert_eq!(
-        tray_usage_source(&AppType::Codex, &copilot),
+        resolved_key(&AppType::Codex, &copilot),
         Some(QuotaSourceKey::provider(AppType::Codex, "copilot"))
     );
     cache.seed(
@@ -983,7 +983,7 @@ fn codex_provider(account_id: Option<&str>, enabled: Option<bool>) -> Provider {
 
 #[test]
 fn managed_codex_quota_stays_out_of_the_app_wide_tray_cache() {
-    let source = |id| tray_usage_source(&AppType::Codex, &codex_provider(id, Some(true)));
+    let source = |id| resolved_key(&AppType::Codex, &codex_provider(id, Some(true)));
     assert_eq!(
         source(Some("account-1")),
         Some(account_key(QuotaAccountService::Codex, "account-1"))
@@ -999,27 +999,27 @@ fn managed_codex_tray_refresh_respects_binding_and_usage_toggle() {
     for enabled in [Some(true), None] {
         let provider = codex_provider(Some("account-1"), enabled);
         assert_eq!(
-            tray_usage_source(&AppType::Codex, &provider),
+            resolved_key(&AppType::Codex, &provider),
             Some(account_key(QuotaAccountService::Codex, "account-1"))
         );
     }
     let disabled = codex_provider(Some("account-1"), Some(false));
-    assert_eq!(tray_usage_source(&AppType::Codex, &disabled), None);
+    assert_eq!(resolved_key(&AppType::Codex, &disabled), None);
 
     let mut fixed = codex_provider(Some("account-1"), Some(true));
     fixed.id = crate::database::CODEX_OFFICIAL_PROVIDER_ID.to_string();
     assert_eq!(
-        tray_usage_source(&AppType::Codex, &fixed),
+        resolved_key(&AppType::Codex, &fixed),
         Some(account_key(QuotaAccountService::Codex, "account-1"))
     );
     assert_eq!(
-        tray_usage_source(&AppType::Codex, &codex_provider(None, Some(true))),
+        resolved_key(&AppType::Codex, &codex_provider(None, Some(true))),
         Some(QuotaSourceKey::client_login(AppType::Codex))
     );
     let mut legacy = codex_provider(Some(" account-1 "), None);
     legacy.category = None;
     assert_eq!(
-        tray_usage_source(&AppType::Codex, &legacy),
+        resolved_key(&AppType::Codex, &legacy),
         Some(account_key(QuotaAccountService::Codex, "account-1"))
     );
 }
@@ -1074,7 +1074,7 @@ fn grok_official_provider(account_id: Option<&str>, enabled: Option<bool>) -> Pr
 fn grok_bound_card_tray_usage_defaults_on_and_reads_its_account() {
     for enabled in [Some(true), None] {
         assert_eq!(
-            tray_usage_source(
+            resolved_key(
                 &AppType::GrokBuild,
                 &grok_official_provider(Some(" user-1 "), enabled)
             ),
@@ -1082,7 +1082,7 @@ fn grok_bound_card_tray_usage_defaults_on_and_reads_its_account() {
         );
     }
     assert_eq!(
-        tray_usage_source(
+        resolved_key(
             &AppType::GrokBuild,
             &grok_official_provider(Some("user-1"), Some(false))
         ),
@@ -1090,7 +1090,7 @@ fn grok_bound_card_tray_usage_defaults_on_and_reads_its_account() {
     );
     // 没绑账号的官方卡照旧读 Grok CLI 登录的订阅缓存
     assert_eq!(
-        tray_usage_source(
+        resolved_key(
             &AppType::GrokBuild,
             &grok_official_provider(None, Some(true))
         ),
@@ -1141,20 +1141,20 @@ fn xai_oauth_card_tray_quota_reads_its_account_cache() {
     for app in [AppType::Codex, AppType::Claude] {
         for enabled in [None, Some(true)] {
             assert_eq!(
-                tray_usage_source(&app, &xai_oauth_provider(Some(" xai-1 "), enabled)),
+                resolved_key(&app, &xai_oauth_provider(Some(" xai-1 "), enabled)),
                 Some(account_key(QuotaAccountService::Xai, "xai-1"))
             );
         }
         // xAI OAuth 卡没有用量开关（「配置用量查询」入口已隐藏），卡片恒显示额度；旧数据里
         // 存着的 enabled=false 不再让托盘和卡片各说各的
         assert_eq!(
-            tray_usage_source(&app, &xai_oauth_provider(Some("xai-1"), Some(false))),
+            resolved_key(&app, &xai_oauth_provider(Some("xai-1"), Some(false))),
             Some(account_key(QuotaAccountService::Xai, "xai-1"))
         );
     }
 
     let cache = QuotaStore::new();
-    let source = tray_usage_source(&AppType::Codex, &xai_oauth_provider(Some("xai-1"), None));
+    let source = resolved_key(&AppType::Codex, &xai_oauth_provider(Some("xai-1"), None));
     let view = || cached_usage_view(&cache, &en(), source.as_ref());
     assert_eq!(view(), None);
     cache.seed(
@@ -1509,7 +1509,7 @@ fn claude_bound_card_tray_usage_defaults_on_and_reads_its_account() {
     // 卡片在没保存开关时默认查额度：托盘也要显示，不然两边各说各的
     for enabled in [Some(true), None] {
         assert_eq!(
-            tray_usage_source(
+            resolved_key(
                 &AppType::Claude,
                 &claude_bound_provider(Some(" acct-1 "), enabled)
             ),
@@ -1517,7 +1517,7 @@ fn claude_bound_card_tray_usage_defaults_on_and_reads_its_account() {
         );
     }
     assert_eq!(
-        tray_usage_source(
+        resolved_key(
             &AppType::Claude,
             &claude_bound_provider(Some("acct-1"), Some(false))
         ),
@@ -1525,11 +1525,11 @@ fn claude_bound_card_tray_usage_defaults_on_and_reads_its_account() {
     );
     // 没绑账号的官方卡照旧：开了官方订阅模板才查，读默认登录
     assert_eq!(
-        tray_usage_source(&AppType::Claude, &claude_bound_provider(None, None)),
+        resolved_key(&AppType::Claude, &claude_bound_provider(None, None)),
         None
     );
     assert_eq!(
-        tray_usage_source(&AppType::Claude, &claude_bound_provider(None, Some(true))),
+        resolved_key(&AppType::Claude, &claude_bound_provider(None, Some(true))),
         Some(QuotaSourceKey::client_login(AppType::Claude))
     );
 
@@ -1755,7 +1755,7 @@ fn cli_subscription_tray_reads_the_cache_the_card_writes() {
     let cache = QuotaStore::new();
     let native = codex_provider(None, Some(true));
     assert_eq!(
-        tray_usage_source(&AppType::Claude, &native),
+        resolved_key(&AppType::Claude, &native),
         Some(QuotaSourceKey::client_login(AppType::Claude))
     );
     let view = || usage_view(&cache, &en(), &AppType::Claude, &native, &native.id);
@@ -1793,7 +1793,7 @@ fn cli_subscription_tray_reads_the_cache_the_card_writes() {
     xai.id = "xai".to_string();
     xai.meta.as_mut().unwrap().provider_type = Some("xai_oauth".to_string());
     assert_ne!(
-        tray_usage_source(&AppType::Claude, &xai),
+        resolved_key(&AppType::Claude, &xai),
         Some(QuotaSourceKey::client_login(AppType::Claude))
     );
     assert_eq!(
@@ -2656,27 +2656,27 @@ fn agy_official_card_hint_shows_only_its_bound_account() {
 fn agy_official_card_quota_defaults_on_and_reads_that_account() {
     // 没存过用量配置的官方卡默认查（自动导入的 default 卡就是这样，4.0.45 起托盘因此一家都不显示）
     assert_eq!(
-        tray_usage_source(&AppType::Agy, &agy_official_provider(Some("acct-1"), None)),
+        resolved_key(&AppType::Agy, &agy_official_provider(Some("acct-1"), None)),
         Some(QuotaSourceKey::account(QuotaAccountService::Agy, "acct-1"))
     );
     assert_eq!(
-        tray_usage_source(&AppType::Agy, &agy_official_provider(None, None)),
+        resolved_key(&AppType::Agy, &agy_official_provider(None, None)),
         Some(QuotaSourceKey::client_login(AppType::Agy))
     );
     // 用户关掉的不查
     assert_eq!(
-        tray_usage_source(&AppType::Agy, &agy_official_provider(None, Some(false))),
+        resolved_key(&AppType::Agy, &agy_official_provider(None, Some(false))),
         None
     );
     assert_eq!(
-        tray_usage_source(
+        resolved_key(
             &AppType::Agy,
             &agy_official_provider(Some("acct-1"), Some(false))
         ),
         None
     );
     assert_eq!(
-        tray_usage_source(
+        resolved_key(
             &AppType::Agy,
             &agy_official_provider(Some("acct-1"), Some(true))
         ),
@@ -2684,7 +2684,7 @@ fn agy_official_card_quota_defaults_on_and_reads_that_account() {
     );
     // 没绑号的官方卡读 agy 当前登录的应用级订阅缓存
     assert_eq!(
-        tray_usage_source(&AppType::Agy, &agy_official_provider(None, Some(true))),
+        resolved_key(&AppType::Agy, &agy_official_provider(None, Some(true))),
         Some(QuotaSourceKey::client_login(AppType::Agy))
     );
 }

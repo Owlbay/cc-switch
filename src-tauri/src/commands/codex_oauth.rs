@@ -22,7 +22,7 @@ pub struct CodexOAuthState(pub Arc<CodexOAuthManager>);
 /// 查询 Codex OAuth (ChatGPT Plus/Pro) 订阅额度
 ///
 /// - `account_id` 未指定时回退到 `CodexOAuthManager` 的默认账号
-/// - 没有任何账号时返回 `not_found`，前端 `SubscriptionQuotaView` 会静默不渲染
+/// - 没有任何账号时返回 `not_found`，前端的订阅额度转行（`subscriptionQuotaView`）会静默不渲染
 /// - 复用 `services::subscription::query_codex_quota`，因此 wham/usage 端点协议
 ///   与 Codex CLI 路径完全一致
 #[tauri::command(rename_all = "camelCase")]

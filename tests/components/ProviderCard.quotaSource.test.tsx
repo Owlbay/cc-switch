@@ -24,26 +24,9 @@ vi.mock("@/lib/query/queries", () => ({
   useUsageQuery: () => ({ data: undefined }),
 }));
 
-const footer = vi.hoisted(() => async (kind: string) => ({
-  default: (await import("../utils/quotaFooterMock")).quotaFooterMock(kind),
-}));
-vi.mock("@/components/UsageFooter", () => footer("script"));
-vi.mock("@/components/SubscriptionQuotaFooter", () => footer("clientLogin"));
-vi.mock("@/components/CopilotCliQuotaFooter", () => footer("copilotCli"));
-vi.mock("@/components/CopilotQuotaFooter", () => footer("copilot"));
-vi.mock("@/components/CodexOauthQuotaFooter", () => footer("codexAccount"));
-vi.mock("@/components/XaiOauthQuotaFooter", () => footer("xaiAccount"));
-vi.mock("@/components/AgyAccountQuotaFooter", () => footer("agyAccount"));
-vi.mock("@/components/ClaudeAccountQuotaFooter", () => footer("claudeAccount"));
-vi.mock("@/components/KimiAccountQuotaFooter", () => footer("kimi"));
-vi.mock("@/components/providers/WorkBuddyQuotaFooter", async () => ({
-  WorkBuddyQuotaFooter: (await footer("workbuddy")).default,
-}));
-vi.mock("@/components/providers/ProviderCardAccountLines", async () => ({
-  ...(await vi.importActual<
-    typeof import("@/components/providers/ProviderCardAccountLines")
-  >("@/components/providers/ProviderCardAccountLines")),
-  CodebuddyOfficialQuota: (await footer("codebuddy")).default,
+vi.mock("@/components/quota/ProviderQuotaFooter", async () => ({
+  ProviderQuotaFooter: (await import("../utils/quotaFooterMock"))
+    .ProviderQuotaFooterMock,
 }));
 
 /** 一张自己带着用量脚本配置的第三方卡：卡片不能凭这些字段自己决定画什么。 */
@@ -127,43 +110,42 @@ describe("ProviderCard draws the quota source resolved by the backend", () => {
     expect(screen.queryByTestId("quota-footer")).not.toBeInTheDocument();
   });
 
-  it.each<[QuotaDisplay, AppId, Record<string, unknown>]>([
-    [{ kind: "copilotCli" }, "copilot", { isCurrent: true }],
-    [{ kind: "copilot", accountId: "gh-1" }, "claude", { inline: true }],
-    [{ kind: "codexAccount", accountId: null }, "claude", { inline: true }],
-    [{ kind: "xaiAccount", accountId: "xai-1" }, "codex", { inline: true }],
-    [{ kind: "workbuddy" }, "workbuddy", { provider: scriptedRelay }],
-    [{ kind: "codebuddy", accountId: "u1" }, "codebuddy", { accountId: "u1" }],
-    [{ kind: "kimi", accountId: "relay" }, "kimi", { accountId: "relay" }],
-    [
-      { kind: "claudeAccount", accountId: "work:org" },
-      "claude",
-      { accountId: "work:org" },
-    ],
-    [{ kind: "agyAccount", accountId: "sub-b" }, "agy", { accountId: "sub-b" }],
-    [{ kind: "clientLogin" }, "gemini", { appId: "gemini" }],
-    [
-      { kind: "script", multiPlan: true },
-      "claude",
-      { providerId: "relay", usageEnabled: true },
-    ],
-  ])("draws %j with its own component", (display, appId, props) => {
+  it.each<[QuotaDisplay, AppId]>([
+    [{ kind: "copilotCli" }, "copilot"],
+    [{ kind: "copilot", accountId: "gh-1" }, "claude"],
+    [{ kind: "codexAccount", accountId: null }, "claude"],
+    [{ kind: "xaiAccount", accountId: "xai-1" }, "codex"],
+    [{ kind: "workbuddy" }, "workbuddy"],
+    [{ kind: "codebuddy", accountId: "u1" }, "codebuddy"],
+    [{ kind: "kimi", accountId: "relay" }, "kimi"],
+    [{ kind: "claudeAccount", accountId: "work:org" }, "claude"],
+    [{ kind: "agyAccount", accountId: "sub-b" }, "agy"],
+    [{ kind: "clientLogin" }, "gemini"],
+    [{ kind: "script", multiPlan: true }, "claude"],
+  ])("hands %j to the quota registry as resolved", (display, appId) => {
     renderCard({ appId, source: quotaSource(display) });
 
     expect(screen.getByTestId("quota-footer")).toHaveTextContent(display.kind);
     expect(footerProps).toHaveBeenCalledWith(
       display.kind,
-      expect.objectContaining(props),
+      expect.objectContaining({
+        appId,
+        provider: scriptedRelay,
+        source: quotaSource(display),
+        isCurrent: true,
+      }),
     );
   });
 
-  it("passes the resolved polling interval, or leaves the component's default", () => {
+  it("passes on the resolved polling interval untouched", () => {
     renderCard({
       source: quotaSource({ kind: "claudeAccount", accountId: "a" }, 12),
     });
     expect(footerProps).toHaveBeenLastCalledWith(
       "claudeAccount",
-      expect.objectContaining({ autoQueryInterval: 12 }),
+      expect.objectContaining({
+        source: expect.objectContaining({ autoQueryMinutes: 12 }),
+      }),
     );
 
     renderCard({
@@ -171,7 +153,9 @@ describe("ProviderCard draws the quota source resolved by the backend", () => {
     });
     expect(footerProps).toHaveBeenLastCalledWith(
       "codexAccount",
-      expect.objectContaining({ autoQueryInterval: undefined }),
+      expect.objectContaining({
+        source: expect.objectContaining({ autoQueryMinutes: null }),
+      }),
     );
   });
 });
@@ -189,6 +173,10 @@ describe("ProviderCard does not decide the quota source itself", () => {
     ["usage template names", /templateType|TEMPLATE_TYPES/],
     ["the client-login quota query key", /subscriptionKeys/],
     ["hand-built quota query keys", /["'`]quota["'`]/],
+    [
+      "a quota component per service",
+      /from "@\/components\/(providers\/)?\w+QuotaFooter"|switch \(quotaDisplay\.kind\)/,
+    ],
     [
       "its own enabled flags",
       /\b(const|let)\s+\w*(usageEnabled|QuotaEnabled)\b/,

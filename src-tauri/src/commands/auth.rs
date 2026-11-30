@@ -17,6 +17,7 @@ use crate::proxy::providers::xai_oauth_auth::{XaiOAuthAccount, XaiOAuthError};
 use crate::services::agy_account::AgyAccount;
 use crate::services::claude_account::ClaudeAccount;
 use crate::services::codebuddy_account::CodebuddyAccount;
+use crate::services::quota::{self, QuotaAccountService};
 use crate::services::workbuddy_account::WorkBuddyAccount;
 use crate::store::AppState;
 
@@ -27,6 +28,20 @@ const AUTH_PROVIDER_AGY_OAUTH: &str = "agy_oauth";
 const AUTH_PROVIDER_WORKBUDDY_ACCOUNT: &str = "workbuddy_account";
 const AUTH_PROVIDER_CODEBUDDY_OAUTH: &str = "codebuddy_oauth";
 const AUTH_PROVIDER_CLAUDE_OFFICIAL: &str = "claude_official";
+
+/// 授权中心的服务在额度仓库里对应的账号服务。
+fn quota_service(auth_provider: &str) -> Option<QuotaAccountService> {
+    match auth_provider {
+        AUTH_PROVIDER_GITHUB_COPILOT => Some(QuotaAccountService::Copilot),
+        AUTH_PROVIDER_CODEX_OAUTH => Some(QuotaAccountService::Codex),
+        AUTH_PROVIDER_XAI_OAUTH => Some(QuotaAccountService::Xai),
+        AUTH_PROVIDER_AGY_OAUTH => Some(QuotaAccountService::Agy),
+        AUTH_PROVIDER_WORKBUDDY_ACCOUNT => Some(QuotaAccountService::Workbuddy),
+        AUTH_PROVIDER_CODEBUDDY_OAUTH => Some(QuotaAccountService::Codebuddy),
+        AUTH_PROVIDER_CLAUDE_OFFICIAL => Some(QuotaAccountService::Claude),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ManagedAuthAccount {
@@ -717,6 +732,7 @@ pub async fn auth_remove_account(
     claude_state: State<'_, ClaudeAccountState>,
 ) -> Result<(), String> {
     let auth_provider = ensure_auth_provider(&auth_provider)?;
+    let removed_id = account_id.clone();
     let result = match auth_provider {
         AUTH_PROVIDER_GITHUB_COPILOT => {
             let auth_manager = copilot_state.0.write().await;
@@ -767,7 +783,10 @@ pub async fn auth_remove_account(
         }
         _ => unreachable!(),
     };
-    // 删除账号可能已成功、后续解绑失败，仍检查落盘后的账号标签。
+    // 删除账号可能已成功、后续解绑失败：快照照清，仍检查落盘后的账号标签。
+    if let Some(service) = quota_service(auth_provider) {
+        quota::forget_account(&app_state.quota_store, service, &removed_id);
+    }
     crate::tray::schedule_tray_status_check(&app);
     result
 }
@@ -905,6 +924,15 @@ pub async fn auth_logout(
         }
         _ => unreachable!(),
     };
+    // 登出可能已成功、后续解绑失败：这个服务下各账号的快照照清。只能逐个删除的服务上面
+    // 直接报错，账号都还在，不清。
+    let per_account_only = matches!(
+        auth_provider,
+        AUTH_PROVIDER_WORKBUDDY_ACCOUNT | AUTH_PROVIDER_CODEBUDDY_OAUTH
+    );
+    if let Some(service) = quota_service(auth_provider).filter(|_| !per_account_only) {
+        quota::forget_service_accounts(&app_state.quota_store, service);
+    }
     crate::tray::schedule_tray_status_check(&app);
     result
 }
@@ -936,4 +964,41 @@ pub(crate) async fn logout_codex_oauth_with_switch_lock(
             format!("托管账号已登出，但 Codex 供应商解绑失败；请编辑供应商重新选择账号或切换供应商: {error}")
         })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 授权中心的每个服务删号 / 登出时都要能找到它在额度仓库里的账号服务，不然快照清不掉。
+    #[test]
+    fn every_auth_provider_maps_to_a_quota_account_service() {
+        let expected = [
+            (AUTH_PROVIDER_GITHUB_COPILOT, QuotaAccountService::Copilot),
+            (AUTH_PROVIDER_CODEX_OAUTH, QuotaAccountService::Codex),
+            (AUTH_PROVIDER_XAI_OAUTH, QuotaAccountService::Xai),
+            (AUTH_PROVIDER_AGY_OAUTH, QuotaAccountService::Agy),
+            (
+                AUTH_PROVIDER_WORKBUDDY_ACCOUNT,
+                QuotaAccountService::Workbuddy,
+            ),
+            (
+                AUTH_PROVIDER_CODEBUDDY_OAUTH,
+                QuotaAccountService::Codebuddy,
+            ),
+            (AUTH_PROVIDER_CLAUDE_OFFICIAL, QuotaAccountService::Claude),
+        ];
+        for (auth_provider, service) in expected {
+            assert_eq!(
+                ensure_auth_provider(auth_provider).ok(),
+                Some(auth_provider)
+            );
+            assert_eq!(
+                quota_service(auth_provider),
+                Some(service),
+                "{auth_provider}"
+            );
+        }
+        assert_eq!(quota_service("unknown"), None);
+    }
 }

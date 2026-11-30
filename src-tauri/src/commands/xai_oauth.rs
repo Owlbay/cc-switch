@@ -42,7 +42,7 @@ async fn resolve_account_id(
 /// xai_oauth 供应商的额度属绑定的 SuperGrok 账号而非所在 app 的 CLI 凭据）。
 ///
 /// - `account_id` 未指定时回退到 `XaiOAuthManager` 的默认账号
-/// - 没有任何账号时返回 `not_found`，前端 `SubscriptionQuotaView` 会静默不渲染
+/// - 没有任何账号时返回 `not_found`，前端的订阅额度转行（`subscriptionQuotaView`）会静默不渲染
 /// - 瞬时传输失败以 `Err` 传播（前端 reject → retry + 保留上次成功值）
 /// - `with_plan`：顺带问套餐（多一个请求），只有前端要显示时才开，托盘轮询不问
 pub(crate) async fn query_xai_oauth_quota_for(

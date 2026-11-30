@@ -12,7 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { createInstance } from "i18next";
 import { I18nextProvider, initReactI18next } from "react-i18next";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { AgyAccountQuota } from "@/components/settings/auth/AccountQuota";
+import { AccountQuota } from "@/components/settings/auth/AccountQuota";
 import { RefreshAllQuotaButton } from "@/components/settings/auth/RefreshAllQuotaButton";
 import {
   agyAuthStatusQuery,
@@ -48,6 +48,13 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   },
   settingsApi: { get: mocks.getSettings },
 }));
+
+/** 授权中心 Antigravity 账号行的额度列：登记表里 `agy` 这个服务经通用额度列画出来。 */
+const AgyAccountQuota = (props: {
+  accountId: string;
+  login: string;
+  isCurrent: boolean;
+}) => <AccountQuota service="agy" {...props} />;
 
 const i18n = createInstance();
 beforeAll(async () => {

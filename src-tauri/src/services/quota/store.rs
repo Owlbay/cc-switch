@@ -385,6 +385,13 @@ impl QuotaStore {
         }
     }
 
+    /// 清掉键满足条件的快照（账号登出、卡片关掉查询之后，见 `super::forget`）。
+    pub(super) fn remove_where(&self, gone: impl Fn(&QuotaSourceKey) -> bool) {
+        if let Ok(mut entries) = self.entries.write() {
+            entries.retain(|key, _| !gone(key));
+        }
+    }
+
     /// Drop all process-local quota snapshots after a database/provider restore.
     pub fn invalidate_all(&self) {
         if let Ok(mut entries) = self.entries.write() {

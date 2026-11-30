@@ -49,12 +49,20 @@ pub async fn kimi_oauth_remove(
 ) -> Result<(), String> {
     // Listing Kimi providers writes native entries back to the database too.
     let _guard = app_state.proxy_service.lock_switch_for_app("kimi").await;
-    state
+    let result = state
         .remove(&account_id, || {
             app_state.db.delete_provider(&AppType::Kimi, &account_id)?;
             Ok(())
         })
-        .await
+        .await;
+    if result.is_ok() {
+        quota::forget_account(
+            &app_state.quota_store,
+            QuotaAccountService::Kimi,
+            &account_id,
+        );
+    }
+    result
 }
 
 #[tauri::command(rename_all = "camelCase")]

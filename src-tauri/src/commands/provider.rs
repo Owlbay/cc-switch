@@ -100,6 +100,21 @@ pub async fn add_provider(
     .map_err(|e| format!("供应商添加任务执行失败: {e}"))?
 }
 
+/// 供应商改过或删了之后：这个应用下已经没有卡指向的额度快照立即清掉（关了用量查询、
+/// 换了来源、卡被删），不等托盘下次重建。
+fn forget_unused_quota(state: &AppState, app_type: &AppType) {
+    // 只读数据库里的行（不合并原生配置、不碰文件）；读不到就不清，留给下一次改动
+    let Ok(providers) = state.db.get_all_providers(app_type) else {
+        return;
+    };
+    quota::forget_unused(
+        &state.quota_store,
+        app_type,
+        providers.values(),
+        &QuotaRuntime::load(),
+    );
+}
+
 #[tauri::command]
 pub async fn update_provider(
     app_handle: tauri::AppHandle,
@@ -113,23 +128,28 @@ pub async fn update_provider(
         let state = app_handle
             .try_state::<AppState>()
             .ok_or_else(|| "应用状态不可用".to_string())?;
-        if app_type == AppType::Agy && originalId.as_ref().is_none_or(|id| id == &provider.id) {
-            return agy_direct::save_from_editor(
+        let updated = if app_type == AppType::Agy
+            && originalId.as_ref().is_none_or(|id| id == &provider.id)
+        {
+            agy_direct::save_from_editor(
                 state.inner(),
                 &app_handle.state::<AgyAccountState>().0,
                 provider,
                 editorSave,
             )
-            .map_err(|e| e.to_string());
+        } else {
+            ProviderService::update_from_editor(
+                state.inner(),
+                app_type.clone(),
+                originalId.as_deref(),
+                provider,
+                editorSave,
+            )
+        };
+        if updated.is_ok() {
+            forget_unused_quota(state.inner(), &app_type);
         }
-        ProviderService::update_from_editor(
-            state.inner(),
-            app_type,
-            originalId.as_deref(),
-            provider,
-            editorSave,
-        )
-        .map_err(|e| e.to_string())
+        updated.map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("供应商更新任务执行失败: {e}"))?
@@ -181,7 +201,9 @@ pub async fn delete_provider(
     let app_type = AppType::from_str(&app)?;
     let state = state.inner().clone();
     Ok(tauri::async_runtime::spawn_blocking(move || {
-        ProviderService::delete(&state, app_type, &id).map(|_| true)
+        ProviderService::delete(&state, app_type.clone(), &id)?;
+        forget_unused_quota(&state, &app_type);
+        Ok::<_, AppError>(true)
     })
     .await
     .map_err(|e| format!("供应商删除任务失败: {e}"))??)

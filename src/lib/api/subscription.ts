@@ -49,7 +49,7 @@ export interface ProviderQuotaSource {
   /** 快照在后端仓库里的键；额度属于授权中心的账号、但还定不出是哪个号时为 null */
   key: QuotaSourceKey | null;
   display: QuotaDisplay;
-  /** 传给额度组件的自动查询间隔（分钟）；null 表示用组件自己的默认 */
+  /** 额度查询的自动查询间隔（分钟）；null 表示用各查询自己的默认 */
   autoQueryMinutes: number | null;
 }
 

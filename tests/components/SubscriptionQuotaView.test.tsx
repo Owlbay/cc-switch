@@ -10,7 +10,7 @@ import {
   it,
   vi,
 } from "vitest";
-import { SubscriptionQuotaView } from "@/components/SubscriptionQuotaFooter";
+import { SubscriptionQuotaView } from "../utils/SubscriptionQuotaView";
 import UsageFooter from "@/components/UsageFooter";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { usageKeys } from "@/lib/query/usage";

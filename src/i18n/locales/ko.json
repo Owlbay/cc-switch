@@ -576,6 +576,10 @@
         "enabledDescription": "cc-switch.log를 제어합니다. 요청 사용 기록과 crash.log는 영향을 받지 않습니다.",
         "openLog": "로그 열기",
         "openLogFailed": "로그 위치를 열지 못했습니다: {{error}}",
+        "copyQuotaDiagnostics": "할당량 진단 정보 복사",
+        "quotaDiagnosticsCopied": "할당량 진단 정보를 복사했습니다 (스냅샷 {{count}}개)",
+        "quotaDiagnosticsFailed": "할당량 진단 정보를 복사하지 못했습니다: {{error}}",
+        "quotaDiagnosticsHint": "트레이와 메인 창에 표시되는 할당량이 다를 때 복사해서 개발자에게 전달하세요. 각 할당량 스냅샷의 출처, 시각, 실패 유형만 포함하며 계정 ID와 공급자 ID는 가려집니다",
         "level": "로그 수준",
         "levelDescription": "출력할 최소 로그 수준을 설정합니다",
         "levels": {

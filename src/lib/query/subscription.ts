@@ -9,15 +9,12 @@ import { subscriptionApi } from "@/lib/api/subscription";
 import { kimiOAuthApi } from "@/lib/api/kimiOAuth";
 import { authApi } from "@/lib/api";
 import type { AppId } from "@/lib/api/types";
-import type { ProviderMeta } from "@/types";
 import type {
   ClaudeAccountPlan,
   ClaudeAccountQuota,
   SubscriptionQuota,
 } from "@/types/subscription";
 import type { ManagedAuthStatus } from "@/lib/api/auth";
-import { resolveManagedAccountId } from "@/lib/authBinding";
-import { PROVIDER_TYPES } from "@/config/constants";
 import { appHas } from "@/config/appSpecs";
 import {
   managedAuthStatusQuery,
@@ -261,12 +258,10 @@ export interface UseCodexOauthQuotaOptions {
 }
 
 /**
- * Codex OAuth 订阅额度查询 hook（按账号 ID）
- *
- * 直接以 cc-switch 自管的 ChatGPT 账号 ID 查询额度，供认证中心里逐个账号
- * 展示用量时复用。Query key 与 `useCodexOauthQuota` 一致，绑定到同一账号的
- * 供应商卡片与账号列表会自动去重共享同一份请求缓存。
- * accountId 为 null 时使用 "default" 占位，让后端 fallback 到默认账号。
+ * Codex OAuth（ChatGPT Plus/Pro 反代）订阅额度，按 cc-switch 自管的 ChatGPT 账号 ID 查：
+ * 数据走自管的 OAuth token，不是 Codex CLI 的 ~/.codex/auth.json。绑了这个账号的供应商卡片
+ * 和授权中心的账号行用同一个 query key，共享一份请求缓存。
+ * accountId 为 null 时用 "default" 占位，后端回落到默认账号。
  */
 export function useCodexOauthQuotaByAccountId(
   accountId: string | null,
@@ -294,38 +289,9 @@ export function useCodexOauthQuotaByAccountId(
 }
 
 /**
- * Codex OAuth (ChatGPT Plus/Pro 反代) 订阅额度查询 hook
- *
- * 与 `useSubscriptionQuota` 平行：数据走 cc-switch 自管的 OAuth token，
- * 而不是 Codex CLI 的 ~/.codex/auth.json。账号 ID 从供应商 meta 的
- * authBinding 中解析，再委托给 `useCodexOauthQuotaByAccountId`。
- */
-export function useCodexOauthQuota(
-  meta: ProviderMeta | undefined,
-  options: UseCodexOauthQuotaOptions = {},
-) {
-  const accountId = resolveManagedAccountId(meta, PROVIDER_TYPES.CODEX_OAUTH);
-  return useCodexOauthQuotaByAccountId(accountId, options);
-}
-
-/**
- * xAI OAuth (SuperGrok 反代) 订阅额度查询 hook
- *
- * 与 `useCodexOauthQuota` 平行：数据走 cc-switch 自管的 xAI OAuth token，
- * 而不是 Grok CLI 的 ~/.grok/auth.json；后端复用同一个 grok.com 账单端点，
- * 因此与 Grok Build 分区的官方订阅显示同一份额度。
- */
-export function useXaiOauthQuota(
-  meta: ProviderMeta | undefined,
-  options: UseCodexOauthQuotaOptions = {},
-) {
-  const accountId = resolveManagedAccountId(meta, PROVIDER_TYPES.XAI_OAUTH);
-  return useXaiOauthQuotaByAccountId(accountId, options);
-}
-
-/**
- * xAI OAuth 订阅额度（按账号 ID）：授权中心逐个账号显示额度时用。
- * Query key 与 `useXaiOauthQuota` 一致，绑定同一账号的供应商卡片共用缓存。
+ * xAI OAuth（SuperGrok 反代）订阅额度，按 cc-switch 自管的 xAI 账号 ID 查：数据走自管的
+ * xAI OAuth token，不是 Grok CLI 的 ~/.grok/auth.json；后端复用同一个 grok.com 账单端点，
+ * 因此与 Grok Build 分区的官方订阅显示同一份额度。卡片和授权中心的账号行共用缓存。
  */
 export function useXaiOauthQuotaByAccountId(
   accountId: string | null,
@@ -423,16 +389,26 @@ export function useKimiAccountQuota(
   return useQuotaKeepLastGood(query, accountId);
 }
 
+/** CodeBuddy 额度查询的语言：后端按它给套餐名，只分中文 / 英文 */
+export function codebuddyQuotaLang(language: string | undefined): "zh" | "en" {
+  return language?.toLowerCase().startsWith("zh") ? "zh" : "en";
+}
+
 /**
  * CodeBuddy 账号的套餐与积分（按授权中心账号 ID，用该账号副本里的令牌只读查询）。
  * 自动发起的查询后端 5 分钟内用上一次的结果；`refresh()` 与授权中心「全部刷新」是用户点的
  * 刷新，后端每次都重查。
  */
-export function useCodebuddyAccountQuota(accountId: string, lang: string) {
+export function useCodebuddyAccountQuota(
+  accountId: string | null,
+  lang: string,
+) {
   const query = useQuotaQuery({
     queryKey: ["codebuddy_oauth", "quota", accountId, lang],
     queryFn: (trigger) =>
-      authApi.codebuddyAccountQuota(accountId, lang, trigger),
+      authApi.codebuddyAccountQuota(accountId!, lang, trigger),
+    // 卡上绑的号已不在授权中心或要重新登录时传 null：不查
+    enabled: Boolean(accountId),
     staleTime: REFETCH_INTERVAL,
     refetchOnWindowFocus: false,
     retry: 1,

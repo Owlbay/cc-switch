@@ -152,7 +152,7 @@ describe("resolveDisplayUsage (keep-last-good)", () => {
   });
 });
 
-// 订阅系 hooks（useSubscriptionQuota / useCodexOauthQuota）复用同一决策函数，
+// 订阅系 hooks（useSubscriptionQuota / useCodexOauthQuotaByAccountId）复用同一决策函数，
 // 这里用 SubscriptionQuota 的形状锁定泛型行为。
 describe("resolveDisplayUsage（SubscriptionQuota 形状）", () => {
   interface QuotaLike {
