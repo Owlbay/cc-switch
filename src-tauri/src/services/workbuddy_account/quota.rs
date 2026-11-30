@@ -32,6 +32,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWrite
 
 use super::WorkBuddyAccountManager;
 use crate::error::AppError;
+use crate::services::quota::QuotaFetchError;
 
 /// 整个会话（连接 + 握手 + 一次后端请求）的超时；WorkBuddy 自己对后端的超时是 50 秒。
 const SESSION_TIMEOUT: Duration = Duration::from_secs(20);
@@ -163,14 +164,21 @@ pub(super) enum FetchError {
 pub async fn account_quota(
     manager: Arc<WorkBuddyAccountManager>,
     account_id: String,
-) -> Result<WorkBuddyQuota, AppError> {
+) -> Result<WorkBuddyQuota, QuotaFetchError> {
     // 同一时间只开一条会话
     let _gate = manager.quota_gate.lock().await;
     let ctx = blocking(&manager, {
         let id = account_id.clone();
         move |manager| manager.quota_context(&id)
     })
-    .await?;
+    .await
+    .map_err(|error| QuotaFetchError::config(error.to_string()))?;
+    // 账号表里没有这个号：没有凭据可查
+    let Some(ctx) = ctx else {
+        return Err(QuotaFetchError::no_credentials(
+            super::account_not_found(&account_id).to_string(),
+        ));
+    };
     let reply = |snapshot, unavailable, error| WorkBuddyQuota {
         snapshot,
         current: ctx.current,
@@ -199,7 +207,8 @@ pub async fn account_quota(
                 let snapshot = snapshot.clone();
                 move |manager| manager.save_quota(&id, snapshot)
             })
-            .await?;
+            .await
+            .map_err(|error| QuotaFetchError::config(error.to_string()))?;
             if saved {
                 Ok(reply(Some(snapshot), None, None))
             } else {
@@ -230,6 +239,15 @@ pub async fn account_quota(
             ))
         }
     }
+}
+
+/// 这个号现在是不是 WorkBuddy 登着的那个（只读本地登录状态，不连 WorkBuddy）。
+pub async fn is_current_account(manager: Arc<WorkBuddyAccountManager>, account_id: String) -> bool {
+    blocking(&manager, move |manager| {
+        Ok(manager.status()?.current_account_id.as_deref() == Some(account_id.as_str()))
+    })
+    .await
+    .unwrap_or(false)
 }
 
 async fn blocking<T: Send + 'static>(

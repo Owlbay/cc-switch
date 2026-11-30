@@ -17,15 +17,22 @@ export type QuotaSourceKey =
     }
   | { kind: "provider"; app: string; providerId: string };
 
-export type QuotaAccountService =
-  | "codex"
-  | "claude"
-  | "xai"
-  | "agy"
-  | "copilot"
-  | "kimi"
-  | "codebuddy"
-  | "workbuddy";
+/**
+ * 登录中心托管账号所属的服务（同后端 `QuotaAccountService`）。取值和后端的对不上时
+ * `tests/config/backendConstants.test.ts` 会失败。
+ */
+export const QUOTA_ACCOUNT_SERVICES = [
+  "codex",
+  "claude",
+  "xai",
+  "agy",
+  "copilot",
+  "kimi",
+  "codebuddy",
+  "workbuddy",
+] as const;
+
+export type QuotaAccountService = (typeof QUOTA_ACCOUNT_SERVICES)[number];
 
 /**
  * 用哪种方式展示这份额度（同后端 `QuotaDisplay`）。`accountId` 是卡上绑定的账号；
@@ -44,6 +51,36 @@ export type QuotaDisplay =
   | { kind: "clientLogin" }
   | { kind: "script"; multiPlan: boolean };
 
+/** 每种展示方式都要列在这里，多一个少一个都过不了类型检查。 */
+const QUOTA_DISPLAY_KIND_TABLE: Record<QuotaDisplay["kind"], true> = {
+  copilotCli: true,
+  copilot: true,
+  codexAccount: true,
+  xaiAccount: true,
+  workbuddy: true,
+  codebuddy: true,
+  kimi: true,
+  claudeAccount: true,
+  agyAccount: true,
+  clientLogin: true,
+  script: true,
+};
+
+/** `QuotaDisplay` 的全部种类；和后端的对不上时 `backendConstants.test.ts` 会失败。 */
+export const QUOTA_DISPLAY_KINDS = Object.keys(
+  QUOTA_DISPLAY_KIND_TABLE,
+) as QuotaDisplay["kind"][];
+
+/** 后端额度仓库里原始结果的形状（同后端 `QuotaShape`）。 */
+export const QUOTA_SHAPES = [
+  "subscription",
+  "script",
+  "codebuddy",
+  "workbuddy",
+] as const;
+
+export type QuotaShape = (typeof QUOTA_SHAPES)[number];
+
 /** 一张供应商卡的额度来源，由后端 `quota::resolve` 解析（同后端 `QuotaSource`）。 */
 export interface ProviderQuotaSource {
   /** 快照在后端仓库里的键；额度属于授权中心的账号、但还定不出是哪个号时为 null */
@@ -58,7 +95,7 @@ export type ProviderQuotaSources = Record<string, ProviderQuotaSource | null>;
 
 export interface QuotaEntrySummary {
   key: QuotaSourceKey;
-  shape: "subscription" | "script" | "codebuddy" | "workbuddy";
+  shape: QuotaShape;
   success: boolean;
   /** 毫秒时间戳；这个键还没成功过为 null */
   lastSuccessAt: number | null;

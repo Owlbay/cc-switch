@@ -5,7 +5,7 @@ use std::sync::RwLock;
 
 use serde::{Deserialize, Serialize};
 
-use super::failure::{classify, QuotaFailureKind, KEEP_LAST_GOOD_MS};
+use super::failure::{classify, QuotaFailureKind, QuotaFetchError, KEEP_LAST_GOOD_MS};
 use super::key::QuotaSourceKey;
 use crate::provider::UsageResult;
 use crate::services::codebuddy_account::CodebuddyQuota;
@@ -144,30 +144,42 @@ impl QuotaRaw {
         }
     }
 
-    /// 取数以报错告终、没有结果时的占位：这个键还没有任何快照时存它，托盘和诊断命令才
-    /// 看得到“查过、失败了”。
-    pub(super) fn transport_failure(shape: QuotaShape, message: &str) -> Self {
-        let kind = Some(QuotaFailureKind::Transient);
+    /// 取数以报错告终、没有结果时的占位：仓库里记下“查过、因为什么没查到”，托盘和诊断命令
+    /// 才看得到。凭据状态跟着类别走，托盘按它决定不显示、提示登录过期还是按失败显示。
+    pub(super) fn failure(shape: QuotaShape, kind: QuotaFailureKind, message: &str) -> Self {
+        let status = match kind {
+            QuotaFailureKind::NoCredentials => CredentialStatus::NotFound,
+            QuotaFailureKind::LoginExpired => CredentialStatus::Expired,
+            QuotaFailureKind::TokenRefreshPending => CredentialStatus::RefreshPending,
+            QuotaFailureKind::ConfigError
+            | QuotaFailureKind::Transient
+            | QuotaFailureKind::Unavailable => CredentialStatus::Valid,
+        };
         match shape {
             QuotaShape::Subscription => {
-                let mut quota =
-                    SubscriptionQuota::error("", CredentialStatus::Valid, message.to_string());
-                quota.failure_kind = kind;
+                let mut quota = SubscriptionQuota::error("", status, message.to_string());
+                quota.failure_kind = Some(kind);
                 Self::Subscription(quota)
             }
             QuotaShape::Script => Self::Script(UsageResult {
-                failure_kind: kind,
+                failure_kind: Some(kind),
                 success: false,
                 data: None,
                 error: Some(message.to_string()),
             }),
-            QuotaShape::Codebuddy => Self::Codebuddy(
-                CodebuddyQuota::failed(CredentialStatus::Valid, message).transient(),
-            ),
+            QuotaShape::Codebuddy => {
+                let mut quota = CodebuddyQuota::failed(status, message);
+                quota.failure_kind = Some(kind);
+                Self::Codebuddy(quota)
+            }
+            // WorkBuddy 的结果只分「没登录」和「没查成」，类别另记在条目上
             QuotaShape::Workbuddy => Self::Workbuddy(WorkBuddyQuota {
                 snapshot: None,
                 current: false,
-                unavailable: Some(QuotaUnavailable::Failed),
+                unavailable: Some(match kind {
+                    QuotaFailureKind::NoCredentials => QuotaUnavailable::NotSignedIn,
+                    _ => QuotaUnavailable::Failed,
+                }),
                 error: Some(message.to_string()),
             }),
         }
@@ -263,6 +275,24 @@ pub struct QuotaEntrySummary {
     pub failure: Option<QuotaFailureKind>,
 }
 
+/// 瞬时失败的结果来了，条目里原有的原始结果留不留：上一次成功的数据留着继续显示；
+/// 已有的确定性失败也留着（见 [`transient_over`]）。
+fn keeps_through_transient(entry: &QuotaEntry) -> bool {
+    classify(&entry.raw).is_none()
+        || entry
+            .failure
+            .is_some_and(QuotaFailureKind::is_deterministic)
+}
+
+/// 瞬时失败落在已有条目上之后的失败类别：已有的确定性失败不降级（「登录过期」不会因为
+/// 后来一次断网变成笼统的失败），其余记成瞬时。
+fn transient_over(entry: &QuotaEntry) -> Option<QuotaFailureKind> {
+    entry
+        .failure
+        .filter(|kind| kind.is_deterministic())
+        .or(Some(QuotaFailureKind::Transient))
+}
+
 #[derive(Default)]
 pub struct QuotaStore {
     entries: RwLock<HashMap<QuotaSourceKey, QuotaEntry>>,
@@ -284,9 +314,15 @@ impl QuotaStore {
         self.put_at(key, raw.into(), now_millis())
     }
 
-    /// 取数以报错告终（传输层失败，没有结果）：按瞬时失败记一次尝试，已有的数据不动。
-    pub(super) fn put_error(&self, key: QuotaSourceKey, message: &str) -> Option<QuotaEntry> {
-        self.put_error_at(key, message, now_millis())
+    /// 取数以报错告终（没有结果）：按报错带的类别记一次失败。
+    /// - 瞬时（传输层失败）：只记这次尝试，已有的数据不动；
+    /// - 其余：和确定性失败的结果一样，覆盖原始数据。
+    pub(super) fn put_error(
+        &self,
+        key: QuotaSourceKey,
+        error: &QuotaFetchError,
+    ) -> Option<QuotaEntry> {
+        self.put_error_at(key, error, now_millis())
     }
 
     /// 测试里往仓库放一份结果（等同刷新入口取到它）。
@@ -295,10 +331,16 @@ impl QuotaStore {
         self.put(key, raw);
     }
 
-    /// 测试里记一次取数报错。
+    /// 测试里记一次取数报错（传输层失败）。
     #[cfg(test)]
     pub fn seed_error(&self, key: QuotaSourceKey, message: &str) {
-        self.put_error(key, message);
+        self.put_error(key, &QuotaFetchError::transient(message));
+    }
+
+    /// 测试里记一次带类别的取数报错。
+    #[cfg(test)]
+    pub fn seed_fetch_error(&self, key: QuotaSourceKey, error: &QuotaFetchError) {
+        self.put_error(key, error);
     }
 
     pub(super) fn put_at(
@@ -315,17 +357,20 @@ impl QuotaStore {
             None => Some(now),
             Some(_) => previous.and_then(|entry| entry.last_success_at),
         };
-        let keep_previous = failure == Some(QuotaFailureKind::Transient)
-            && previous.is_some_and(|entry| classify(&entry.raw).is_none());
-        let raw = match previous {
-            Some(entry) if keep_previous => entry.raw.clone(),
-            _ => raw,
-        };
-        let entry = QuotaEntry {
-            raw,
-            last_success_at,
-            last_attempt_at: now,
-            failure,
+        let transient = failure == Some(QuotaFailureKind::Transient);
+        let entry = match previous {
+            Some(entry) if transient && keeps_through_transient(entry) => QuotaEntry {
+                raw: entry.raw.clone(),
+                last_success_at,
+                last_attempt_at: now,
+                failure: transient_over(entry),
+            },
+            _ => QuotaEntry {
+                raw,
+                last_success_at,
+                last_attempt_at: now,
+                failure,
+            },
         };
         entries.insert(key, entry.clone());
         Some(entry)
@@ -334,22 +379,26 @@ impl QuotaStore {
     pub(super) fn put_error_at(
         &self,
         key: QuotaSourceKey,
-        message: &str,
+        error: &QuotaFetchError,
         now: i64,
     ) -> Option<QuotaEntry> {
         let mut entries = self.entries.write().ok()?;
-        let entry = match entries.get(&key) {
-            Some(previous) => QuotaEntry {
-                raw: previous.raw.clone(),
-                last_success_at: previous.last_success_at,
+        let previous = entries.get(&key);
+        let last_success_at = previous.and_then(|entry| entry.last_success_at);
+        let transient = error.kind == QuotaFailureKind::Transient;
+        let entry = match previous {
+            // 传输报错不知道这个键现在怎样：数据留着，只记这次尝试
+            Some(entry) if transient => QuotaEntry {
+                raw: entry.raw.clone(),
+                last_success_at,
                 last_attempt_at: now,
-                failure: Some(QuotaFailureKind::Transient),
+                failure: transient_over(entry),
             },
-            None => QuotaEntry {
-                raw: QuotaRaw::transport_failure(key.shape(), message),
-                last_success_at: None,
+            _ => QuotaEntry {
+                raw: QuotaRaw::failure(key.shape(), error.kind, &error.message),
+                last_success_at,
                 last_attempt_at: now,
-                failure: Some(QuotaFailureKind::Transient),
+                failure: Some(error.kind),
             },
         };
         entries.insert(key, entry.clone());
@@ -598,9 +647,12 @@ mod tests {
         let entry = store.get(&key).unwrap();
         assert_eq!(entry.failure(), Some(QuotaFailureKind::ConfigError));
         assert_eq!(entry.shown_at(3_000).map(QuotaRaw::success), Some(false));
-        // 再来一次瞬时失败也不会把已经失效的旧额度带回来
+        // 再来一次瞬时失败也不会把已经失效的旧额度带回来，原因也还是那次确定性失败
         store.put_at(key.clone(), transient_quota().into(), 4_000);
-        assert!(store.get(&key).unwrap().shown_at(4_000).is_none());
+        let entry = store.get(&key).unwrap();
+        assert_eq!(entry.failure(), Some(QuotaFailureKind::ConfigError));
+        assert_eq!(entry.last_attempt_at(), 4_000);
+        assert_eq!(entry.shown_at(4_000).map(QuotaRaw::success), Some(false));
     }
 
     /// 从没成功过的瞬时失败：没有可展示的值，按失败显示。
@@ -620,7 +672,7 @@ mod tests {
         let store = QuotaStore::new();
         let key = QuotaSourceKey::provider(AppType::Codex, "pid");
         store.put_at(key.clone(), fake_result().into(), 1_000);
-        store.put_error_at(key.clone(), "Network error: timed out", 2_000);
+        store.put_error_at(key.clone(), &transport("Network error: timed out"), 2_000);
 
         let entry = store.get(&key).unwrap();
         assert_eq!(entry.failure(), Some(QuotaFailureKind::Transient));
@@ -665,7 +717,7 @@ mod tests {
             ),
         ];
         for (key, shape) in keys {
-            store.put_error_at(key.clone(), "boom", 5);
+            store.put_error_at(key.clone(), &transport("boom"), 5);
             let entry = store.get(&key).unwrap();
             assert_eq!(entry.raw().shape(), shape, "{key:?}");
             assert!(!entry.raw().success());
@@ -673,6 +725,100 @@ mod tests {
             assert_eq!(entry.last_success_at(), None);
             assert!(entry.shown_at(6).is_none());
         }
+    }
+
+    fn transport(message: &str) -> QuotaFetchError {
+        QuotaFetchError::transient(message)
+    }
+
+    fn expired_quota() -> SubscriptionQuota {
+        SubscriptionQuota {
+            credential_status: CredentialStatus::Expired,
+            ..fake_quota(false)
+        }
+    }
+
+    /// 确定性的报错（没有账号、上游拒了凭据、配置不对）按它的类别记，覆盖旧数据；
+    /// 每种形状的占位都读得出这个类别。
+    #[test]
+    fn classified_errors_are_stored_under_their_own_kind() {
+        use QuotaFailureKind::*;
+        let keys = [
+            QuotaSourceKey::client_login(AppType::Claude),
+            QuotaSourceKey::provider(AppType::Codex, "pid"),
+            QuotaSourceKey::account(QuotaAccountService::Copilot, "gh"),
+            QuotaSourceKey::account(QuotaAccountService::Codebuddy, "cb"),
+        ];
+        for key in keys {
+            for kind in [NoCredentials, LoginExpired, ConfigError] {
+                let store = QuotaStore::new();
+                match key.shape() {
+                    QuotaShape::Script => store.put_at(key.clone(), fake_result().into(), 1_000),
+                    QuotaShape::Subscription => {
+                        store.put_at(key.clone(), fake_quota(true).into(), 1_000)
+                    }
+                    _ => None,
+                };
+                store.put_error_at(key.clone(), &QuotaFetchError::new(kind, "boom"), 2_000);
+                let entry = store.get(&key).unwrap();
+                assert_eq!(entry.failure(), Some(kind), "{key:?}");
+                assert_eq!(classify(entry.raw()), Some(kind), "{key:?}");
+                assert!(!entry.raw().success(), "{key:?} {kind:?}：旧数据不再留");
+                assert_eq!(entry.last_attempt_at(), 2_000);
+                assert_eq!(
+                    entry.shown_at(2_000).map(QuotaRaw::success),
+                    Some(false),
+                    "{key:?} {kind:?}：确定性失败立即透出"
+                );
+            }
+        }
+
+        // WorkBuddy 的结果自己只分「没登录」和「没查成」，类别记在条目上
+        let key = QuotaSourceKey::account(QuotaAccountService::Workbuddy, "wb");
+        let store = QuotaStore::new();
+        store.put_error_at(key.clone(), &QuotaFetchError::no_credentials("gone"), 1);
+        let entry = store.get(&key).unwrap();
+        assert_eq!(entry.failure(), Some(NoCredentials));
+        assert_eq!(classify(entry.raw()), Some(NoCredentials));
+    }
+
+    /// 已经是确定性失败的条目，后来的瞬时失败（报错或结果）不把它降级：原因、原始结果都
+    /// 留着，只推进尝试时间。
+    #[test]
+    fn transient_failures_do_not_downgrade_a_deterministic_failure() {
+        use QuotaFailureKind::*;
+        let key = QuotaSourceKey::account(QuotaAccountService::Codex, "a");
+        let cases: [(&str, SubscriptionQuota, QuotaFailureKind); 3] = [
+            ("登录过期", expired_quota(), LoginExpired),
+            (
+                "没登录",
+                SubscriptionQuota::not_found("codex"),
+                NoCredentials,
+            ),
+            ("配置错误", fake_quota(false), ConfigError),
+        ];
+        for (name, raw, kind) in cases {
+            for by_error in [true, false] {
+                let store = QuotaStore::new();
+                store.put_at(key.clone(), raw.clone().into(), 1_000);
+                if by_error {
+                    store.put_error_at(key.clone(), &transport("timed out"), 2_000);
+                } else {
+                    store.put_at(key.clone(), transient_quota().into(), 2_000);
+                }
+                let entry = store.get(&key).unwrap();
+                assert_eq!(entry.failure(), Some(kind), "{name}");
+                assert_eq!(classify(entry.raw()), Some(kind), "{name}");
+                assert_eq!(entry.last_attempt_at(), 2_000, "{name}");
+                assert!(entry.shown_at(2_000).is_some(), "{name}：照旧按原因显示");
+            }
+        }
+
+        // 确定性的报错落在已有的确定性失败上：换成新的原因
+        let store = QuotaStore::new();
+        store.put_at(key.clone(), expired_quota().into(), 1_000);
+        store.put_error_at(key.clone(), &QuotaFetchError::no_credentials("gone"), 2_000);
+        assert_eq!(store.get(&key).unwrap().failure(), Some(NoCredentials));
     }
 
     /// 带着「查不了」类别的成功数据（给的是上次查到的）：照常展示，但不算一次新的成功。

@@ -61,9 +61,9 @@ function syncSubscription(
   }
   if (key.kind !== "account") return;
   // 账号额度在界面查询缓存里的键和登记表里的一致
-  const { keyPrefix, defaultAccountOf } = accountQuotaRegistration(
-    key.service,
-  ).account;
+  const entry = accountQuotaRegistration(key.service);
+  if (!entry) return;
+  const { keyPrefix, defaultAccountOf } = entry.account;
   if (key.service === "claude") {
     // 这条缓存的结果带着账号的套餐：额度换新的，套餐留着
     queryClient.setQueryData<ClaudeAccountQuota>(

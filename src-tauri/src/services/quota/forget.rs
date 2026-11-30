@@ -29,6 +29,13 @@ pub fn forget_service_accounts(store: &QuotaStore, service: QuotaAccountService)
     );
 }
 
+/// 客户端换了登录的号（授权中心切号、切到绑了别的号的卡）：客户端登录键下那份额度是
+/// 上一个号的，立即清掉。开了「只手动查询额度」时没有自动查询来换掉它，不清就会一直显示
+/// 上一个号的额度。
+pub fn forget_client_login(store: &QuotaStore, app: &AppType) {
+    store.invalidate(&QuotaSourceKey::client_login(app.clone()));
+}
+
 /// 一个应用的供应商改过或删过之后：这个应用下已经没有卡指向的快照清掉（关了用量查询、
 /// 换成别的来源、卡被删）。`providers` 是这个应用现在的全部供应商。
 ///
@@ -112,6 +119,30 @@ mod tests {
             assert!(store.contains(&kept), "{service:?}");
             assert!(store.contains(&same_id_elsewhere), "{service:?}");
         }
+    }
+
+    #[test]
+    fn switching_the_client_login_drops_only_that_apps_client_login_snapshot() {
+        let store = QuotaStore::new();
+        let previous_login = QuotaSourceKey::client_login(AppType::Agy);
+        let kept = [
+            QuotaSourceKey::client_login(AppType::Claude),
+            account(QuotaAccountService::Agy, "alice"),
+            QuotaSourceKey::provider(AppType::Agy, "relay"),
+        ];
+        seed(&store, &previous_login);
+        for key in &kept {
+            seed(&store, key);
+        }
+
+        forget_client_login(&store, &AppType::Agy);
+
+        assert!(!store.contains(&previous_login));
+        for key in &kept {
+            assert!(store.contains(key), "{key:?}");
+        }
+        // 本来就没有快照时再清一次也没事
+        forget_client_login(&store, &AppType::Agy);
     }
 
     #[test]

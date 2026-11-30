@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::collections::{HashMap, HashSet};
 
 use crate::config;
+use crate::services::quota::QuotaFetchError;
 
 // ── 数据类型 ──────────────────────────────────────────────
 
@@ -473,7 +474,7 @@ const KNOWN_TIERS: &[&str] = &[
 /// 瞬时传输失败（网络/超时/读体中断）返回 `Err`（前端 reject → retry + 保留上次
 /// 成功值）；确定性失败（鉴权/非 2xx/响应体非法 JSON）返回 `Ok(success:false)`。
 /// codex/gemini 两个查询函数遵守同一约定。
-async fn query_claude_quota(access_token: &str) -> Result<SubscriptionQuota, String> {
+async fn query_claude_quota(access_token: &str) -> Result<SubscriptionQuota, QuotaFetchError> {
     let client = crate::proxy::http_client::get();
 
     let resp = client
@@ -487,7 +488,7 @@ async fn query_claude_quota(access_token: &str) -> Result<SubscriptionQuota, Str
 
     let resp = match resp {
         Ok(r) => r,
-        Err(e) => return Err(format!("Network error: {e}")),
+        Err(e) => return Err(QuotaFetchError::transient(format!("Network error: {e}"))),
     };
 
     let status = resp.status();
@@ -514,7 +515,11 @@ async fn query_claude_quota(access_token: &str) -> Result<SubscriptionQuota, Str
     // 后解析失败才是确定性。reqwest 的 json() 把读体错误也包成 decode，无法区分。
     let raw = match resp.bytes().await {
         Ok(b) => b,
-        Err(e) => return Err(format!("Failed to read API response: {e}")),
+        Err(e) => {
+            return Err(QuotaFetchError::transient(format!(
+                "Failed to read API response: {e}"
+            )))
+        }
     };
     let body: serde_json::Value = match serde_json::from_slice(&raw) {
         Ok(v) => v,
@@ -1079,7 +1084,7 @@ pub(crate) async fn query_codex_quota(
     account_id: Option<&str>,
     tool_label: &str,
     expired_message: &str,
-) -> Result<SubscriptionQuota, String> {
+) -> Result<SubscriptionQuota, QuotaFetchError> {
     let (quota, reset_credits) = tokio::join!(
         query_codex_usage(access_token, account_id, tool_label, expired_message),
         query_codex_reset_credits(access_token, account_id),
@@ -1096,7 +1101,7 @@ pub(crate) async fn query_codex_usage(
     account_id: Option<&str>,
     tool_label: &str,
     expired_message: &str,
-) -> Result<SubscriptionQuota, String> {
+) -> Result<SubscriptionQuota, QuotaFetchError> {
     let client = crate::proxy::http_client::get();
 
     let mut req = client
@@ -1111,7 +1116,7 @@ pub(crate) async fn query_codex_usage(
 
     let resp = match req.timeout(std::time::Duration::from_secs(15)).send().await {
         Ok(r) => r,
-        Err(e) => return Err(format!("Network error: {e}")),
+        Err(e) => return Err(QuotaFetchError::transient(format!("Network error: {e}"))),
     };
 
     let status = resp.status();
@@ -1136,7 +1141,11 @@ pub(crate) async fn query_codex_usage(
 
     let raw = match resp.bytes().await {
         Ok(b) => b,
-        Err(e) => return Err(format!("Failed to read API response: {e}")),
+        Err(e) => {
+            return Err(QuotaFetchError::transient(format!(
+                "Failed to read API response: {e}"
+            )))
+        }
     };
     let body: CodexUsageResponse = match serde_json::from_slice(&raw) {
         Ok(v) => v,
@@ -1485,7 +1494,7 @@ fn classify_gemini_model(model_id: &str) -> &str {
 /// 两步 API 调用：
 /// 1. loadCodeAssist → 获取 cloudaicompanionProject
 /// 2. retrieveUserQuota → 获取按模型分桶的配额数据
-async fn query_gemini_quota(access_token: &str) -> Result<SubscriptionQuota, String> {
+async fn query_gemini_quota(access_token: &str) -> Result<SubscriptionQuota, QuotaFetchError> {
     let client = crate::proxy::http_client::get();
 
     // ── Step 1: loadCodeAssist 获取项目 ID ──
@@ -1505,7 +1514,11 @@ async fn query_gemini_quota(access_token: &str) -> Result<SubscriptionQuota, Str
 
     let load_resp = match load_resp {
         Ok(r) => r,
-        Err(e) => return Err(format!("Network error (loadCodeAssist): {e}")),
+        Err(e) => {
+            return Err(QuotaFetchError::transient(format!(
+                "Network error (loadCodeAssist): {e}"
+            )))
+        }
     };
 
     let load_status = load_resp.status();
@@ -1530,7 +1543,11 @@ async fn query_gemini_quota(access_token: &str) -> Result<SubscriptionQuota, Str
 
     let load_raw = match load_resp.bytes().await {
         Ok(b) => b,
-        Err(e) => return Err(format!("Failed to read loadCodeAssist response: {e}")),
+        Err(e) => {
+            return Err(QuotaFetchError::transient(format!(
+                "Failed to read loadCodeAssist response: {e}"
+            )))
+        }
     };
     let load_body: GeminiLoadCodeAssistResponse = match serde_json::from_slice(&load_raw) {
         Ok(v) => v,
@@ -1565,7 +1582,11 @@ async fn query_gemini_quota(access_token: &str) -> Result<SubscriptionQuota, Str
 
     let quota_resp = match quota_resp {
         Ok(r) => r,
-        Err(e) => return Err(format!("Network error (retrieveUserQuota): {e}")),
+        Err(e) => {
+            return Err(QuotaFetchError::transient(format!(
+                "Network error (retrieveUserQuota): {e}"
+            )))
+        }
     };
 
     let quota_status = quota_resp.status();
@@ -1590,7 +1611,11 @@ async fn query_gemini_quota(access_token: &str) -> Result<SubscriptionQuota, Str
 
     let quota_raw = match quota_resp.bytes().await {
         Ok(b) => b,
-        Err(e) => return Err(format!("Failed to read quota response: {e}")),
+        Err(e) => {
+            return Err(QuotaFetchError::transient(format!(
+                "Failed to read quota response: {e}"
+            )))
+        }
     };
     let quota_data: GeminiQuotaResponse = match serde_json::from_slice(&quota_raw) {
         Ok(v) => v,
@@ -1668,7 +1693,7 @@ async fn query_gemini_quota(access_token: &str) -> Result<SubscriptionQuota, Str
 /// 按读到的 Claude 凭据查额度：访问令牌过期也先试一次（可能实际上还有效）。
 async fn claude_quota_from(
     (token, status, message): (Option<String>, CredentialStatus, Option<String>),
-) -> Result<SubscriptionQuota, String> {
+) -> Result<SubscriptionQuota, QuotaFetchError> {
     match status {
         CredentialStatus::NotFound => Ok(SubscriptionQuota::not_found("claude")),
         CredentialStatus::ParseError => Ok(SubscriptionQuota::error(
@@ -1702,7 +1727,7 @@ async fn claude_quota_from(
 pub async fn get_claude_account_quota(
     data_dir: std::path::PathBuf,
     account: String,
-) -> Result<ClaudeAccountQuota, String> {
+) -> Result<ClaudeAccountQuota, QuotaFetchError> {
     use crate::services::claude_account::{note_plan, snapshot, usage};
 
     let data_dir_for_expiry = data_dir.clone();
@@ -1730,7 +1755,10 @@ pub async fn get_claude_account_quota(
             SubscriptionQuota::not_found("claude"),
         ));
     };
-    let Some(secret) = secret.map_err(|error| error.to_string())? else {
+    // 登录存在但读不出来（钥匙串拒绝、文件损坏）：读不到凭据
+    let Some(secret) =
+        secret.map_err(|error| QuotaFetchError::no_credentials(error.to_string()))?
+    else {
         return Ok(ClaudeAccountQuota::without_plan(
             SubscriptionQuota::not_found("claude"),
         ));
@@ -1770,7 +1798,7 @@ pub async fn get_claude_account_quota(
 
 /// 跟随本地登录的 Claude 官方卡：按 `~/.claude` 现在的登录查额度。令牌过期了（几个小时没用
 /// Claude Code 就会这样）和绑号卡一样，在默认槽位里跑一次 `claude -p /usage`，读它缓存的额度。
-async fn get_local_claude_quota() -> Result<SubscriptionQuota, String> {
+async fn get_local_claude_quota() -> Result<SubscriptionQuota, QuotaFetchError> {
     use crate::services::claude_account::{snapshot, usage};
 
     let direct = claude_quota_from(read_claude_credentials()).await?;
@@ -1846,7 +1874,7 @@ fn account_quota_with_cache(
 /// 瞬时传输失败以 `Err` 传播（前端 reject → retry + 保留上次成功值）。Expired
 /// 分支的"过期也试一把"重试同样用 `?` 传播瞬时错误——不能折叠成"已过期"，
 /// 否则一次网络抖动会被误报成确定性的凭据过期。
-pub async fn get_subscription_quota(tool: &str) -> Result<SubscriptionQuota, String> {
+pub async fn get_subscription_quota(tool: &str) -> Result<SubscriptionQuota, QuotaFetchError> {
     match tool {
         "claude" => get_local_claude_quota().await,
         "codex" => {

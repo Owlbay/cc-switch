@@ -7,7 +7,9 @@
 
 use crate::proxy::providers::codex_oauth_auth::{CodexOAuthError, CodexOAuthManager};
 use crate::services::model_fetch::FetchedModel;
-use crate::services::quota::{self, QuotaAccountService, QuotaSourceKey, QuotaTrigger};
+use crate::services::quota::{
+    self, QuotaAccountService, QuotaFetchError, QuotaSourceKey, QuotaTrigger,
+};
 use crate::services::subscription::{query_codex_quota, CredentialStatus, SubscriptionQuota};
 use std::sync::Arc;
 use tauri::State;
@@ -57,14 +59,16 @@ pub async fn get_codex_oauth_quota(
 pub(crate) async fn query_codex_oauth_quota_for(
     manager: &CodexOAuthManager,
     id: &str,
-) -> Result<SubscriptionQuota, String> {
+) -> Result<SubscriptionQuota, QuotaFetchError> {
     // 获取（必要时自动刷新）access_token
     let token = match manager.get_valid_token_for_account(id).await {
         Ok(t) => t,
         // 网络 / 刷新端点暂时失败不代表登录失效：以 Err 传播，前端 retry 并保留
         // 上次成功值，托盘缓存也不被覆盖；只有确定的凭据问题才标成过期。
         Err(e) if is_transient_token_error(&e) => {
-            return Err(format!("Codex OAuth token unavailable: {e}"));
+            return Err(QuotaFetchError::transient(format!(
+                "Codex OAuth token unavailable: {e}"
+            )));
         }
         Err(e) => {
             return Ok(SubscriptionQuota::error(
@@ -74,10 +78,18 @@ pub(crate) async fn query_codex_oauth_quota_for(
             ));
         }
     };
-    let chatgpt_account_id = manager
-        .chatgpt_account_id_for_account(id)
-        .await
-        .map_err(|e| e.to_string())?;
+    let chatgpt_account_id =
+        manager
+            .chatgpt_account_id_for_account(id)
+            .await
+            .map_err(|e| match e {
+                CodexOAuthError::AccountNotFound(_) => {
+                    QuotaFetchError::no_credentials(e.to_string())
+                }
+                // 账号缺 chatgpt_account_id：要重新认证
+                CodexOAuthError::ParseError(_) => QuotaFetchError::login_expired(e.to_string()),
+                other => QuotaFetchError::config(other.to_string()),
+            })?;
 
     // 瞬时传输失败以 Err 传播（前端 reject → retry + 保留上次成功值）。
     query_codex_quota(

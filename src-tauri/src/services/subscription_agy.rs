@@ -13,6 +13,7 @@ use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::subscription::{CredentialStatus, QuotaTier, SubscriptionQuota};
+use crate::services::quota::QuotaFetchError;
 
 const TOOL: &str = "agy";
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -204,7 +205,7 @@ pub(crate) async fn gateway_in_use() -> bool {
 /// 由 `subscription::get_subscription_quota("agy")` 分发。没装 agy、或网关在用（官方登录没在用）
 /// 时按「没有凭据」处理（卡片不显示）；超时、没登录或输出看不懂都写成查询失败，错误里不带
 /// agy 的原始输出。
-pub(crate) async fn get_agy_subscription_quota() -> Result<SubscriptionQuota, String> {
+pub(crate) async fn get_agy_subscription_quota() -> Result<SubscriptionQuota, QuotaFetchError> {
     if gateway_in_use().await {
         return Ok(SubscriptionQuota::not_found(TOOL));
     }
@@ -231,7 +232,9 @@ pub(crate) async fn get_agy_subscription_quota() -> Result<SubscriptionQuota, St
         }
         Err(CommandExecError::Timeout) => {
             log::warn!("[AgyQuota] agy /usage 查询超时（{}s）", TIMEOUT.as_secs());
-            return Err("Antigravity quota query timed out".to_string());
+            return Err(QuotaFetchError::transient(
+                "Antigravity quota query timed out",
+            ));
         }
     };
     let tiers = output

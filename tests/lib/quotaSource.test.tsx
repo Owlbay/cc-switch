@@ -2,13 +2,16 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ManagedAuthStatus } from "@/lib/api";
 import {
   providerQuotaSourcesQueryOptions,
   useProviderQuotaSource,
+  useQuotaSourcePending,
   useQuotaSourceSync,
 } from "@/lib/query/quotaSource";
+import { isCopilotProxyCard } from "@/utils/providerCapabilities";
+import type { Provider } from "@/types";
 import { quotaCardPlanQuery } from "@/components/quota/quotaRegistry";
 import { server } from "../msw/server";
 import { createTestQueryClient } from "../utils/testQueryClient";
@@ -206,5 +209,108 @@ describe("useQuotaSourceSync", () => {
     client.setQueryData(["settings"], { a: 1 });
     client.setQueryData(["settings"], { a: 2 });
     expect(invalidated()).toEqual([false, false]);
+  });
+});
+
+describe("quota sources that fail to load", () => {
+  const failing = () => {
+    let calls = 0;
+    server.use(
+      http.post("http://tauri.local/get_provider_quota_sources", () => {
+        calls += 1;
+        return HttpResponse.json("backend unavailable", { status: 500 });
+      }),
+    );
+    return () => calls;
+  };
+
+  it("retries a bounded number of times, then logs the failure once per app", async () => {
+    const calls = failing();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const client = createTestQueryClient();
+      const { queryKey, retry } = providerQuotaSourcesQueryOptions("claude");
+      expect(retry).toBe(3);
+      // 重试间隔在测试里压到 0，次数照旧
+      client.setQueryDefaults(queryKey, { retryDelay: 0 });
+      renderHook(() => useQuotaSourceSync(), { wrapper: wrapperFor(client) });
+      const pending = renderHook(
+        () => ({
+          source: useProviderQuotaSource("claude", "a"),
+          pending: useQuotaSourcePending("claude", "a"),
+        }),
+        { wrapper: wrapperFor(client) },
+      );
+      await waitFor(() =>
+        expect(client.getQueryState(queryKey)?.status).toBe("error"),
+      );
+      expect(calls()).toBe(4);
+      expect(pending.result.current).toEqual({ source: null, pending: true });
+      const logged = () =>
+        error.mock.calls.filter((call) =>
+          String(call[0]).includes("quota sources for claude"),
+        );
+      expect(logged()).toHaveLength(1);
+
+      // 之后再失败不重复记
+      await client.refetchQueries({ queryKey }).catch(() => undefined);
+      await waitFor(() => expect(calls()).toBe(8));
+      expect(logged()).toHaveLength(1);
+
+      // 成功一次之后再失败，重新记
+      server.use(
+        http.post("http://tauri.local/get_provider_quota_sources", () =>
+          HttpResponse.json({ a: null }),
+        ),
+      );
+      await client.refetchQueries({ queryKey });
+      await waitFor(() =>
+        expect(pending.result.current).toEqual({
+          source: null,
+          pending: false,
+        }),
+      );
+      failing();
+      await client.refetchQueries({ queryKey }).catch(() => undefined);
+      await waitFor(() => expect(logged()).toHaveLength(2));
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("falls back to the card's own data for the Copilot check until the source arrives", () => {
+    const card = (meta: Provider["meta"]): Provider => ({
+      id: "p",
+      name: "P",
+      settingsConfig: {},
+      meta,
+    });
+    const byTemplate = card({
+      usage_script: {
+        enabled: true,
+        language: "javascript",
+        code: "",
+        templateType: "github_copilot",
+      },
+    });
+    const byType = card({ providerType: "github_copilot" });
+    const relay = card({});
+    const copilot = quotaSource({ kind: "copilot", accountId: null });
+    const script = quotaSource({ kind: "script", multiPlan: true });
+
+    // 来源没返回：按卡上存的认（和来源解析之前的首帧一致）
+    expect(isCopilotProxyCard("claude", byTemplate, undefined)).toBe(true);
+    expect(isCopilotProxyCard("claude", byType, undefined)).toBe(true);
+    expect(isCopilotProxyCard("claude", relay, undefined)).toBe(false);
+    // 来源返回后以来源为准
+    expect(isCopilotProxyCard("claude", relay, copilot)).toBe(true);
+    expect(isCopilotProxyCard("claude", byTemplate, copilot)).toBe(true);
+    expect(isCopilotProxyCard("claude", byTemplate, script)).toBe(false);
+    expect(isCopilotProxyCard("claude", byTemplate, null)).toBe(false);
+    // 声明了类型的卡不看来源
+    expect(isCopilotProxyCard("claude", byType, null)).toBe(true);
+    // Copilot CLI 自己的卡不是反代卡
+    expect(isCopilotProxyCard("copilot", byType, copilot)).toBe(false);
+    expect(isCopilotProxyCard("copilot", byTemplate, undefined)).toBe(false);
   });
 });

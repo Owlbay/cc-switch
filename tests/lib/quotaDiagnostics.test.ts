@@ -3,12 +3,46 @@ import type { QuotaEntrySummary } from "@/lib/api/subscription";
 import { formatQuotaDiagnostics, maskQuotaId } from "@/lib/quotaDiagnostics";
 
 describe("quota diagnostics", () => {
-  it("keeps only the ends of an id, and less of a short one", () => {
-    expect(maskQuotaId("user-1234567890abcdef")).toBe("user…cdef");
-    expect(maskQuotaId("123456789012")).toBe("1234…9012");
-    // 太短的 id 留前后各 4 位就等于全露出来
-    expect(maskQuotaId("default")).toBe("de…");
-    expect(maskQuotaId("abc")).toBe("…");
+  it("keeps only the ends of an id, and less of a shorter one", () => {
+    const cases: [string, string][] = [
+      // 16 位及以上：前后各 4 位
+      ["user-1234567890abcdef", "user…cdef"],
+      ["1234567890123456", "1234…3456"],
+      // 12–15 位：前后各 2 位
+      ["123456789012345", "12…45"],
+      ["123456789012", "12…12"],
+      // 更短的只留开头 2 位
+      ["12345678901", "12…"],
+      ["default", "de…"],
+      ["abc", "ab…"],
+      // 两位以内的整个不露
+      ["ab", "…"],
+      ["", "…"],
+    ];
+    for (const [id, masked] of cases) {
+      expect(maskQuotaId(id), id).toBe(masked);
+    }
+  });
+
+  it("shows only the first letter and the top-level domain of an email-like id", () => {
+    const cases: [string, string][] = [
+      ["alice@example.com", "a***@***.com"],
+      ["a@b.io", "a***@***.io"],
+      ["first.last+tag@mail.corp.example.co.uk", "f***@***.uk"],
+      // 没有顶级域、没有本地部分也不露别的
+      ["bob@localhost", "b***@***"],
+      ["@example.com", "***@***.com"],
+      // 有多个 @ 时按最后一个切
+      ["weird@name@example.org", "w***@***.org"],
+    ];
+    for (const [id, masked] of cases) {
+      expect(maskQuotaId(id), id).toBe(masked);
+    }
+    for (const [id, masked] of cases) {
+      const local = id.slice(1, id.lastIndexOf("@"));
+      if (local.length > 2) expect(masked).not.toContain(local);
+      expect(masked).not.toContain("example");
+    }
   });
 
   it("lists each snapshot's key, shape, outcome, times and failure kind", () => {
@@ -50,12 +84,13 @@ describe("quota diagnostics", () => {
     const text = formatQuotaDiagnostics(entries, Date.UTC(2026, 10, 30, 9));
     expect(text.split("\n")).toEqual([
       "CC Switch quota snapshots: 3 @ 2026-11-30T09:00:00.000Z",
-      "account service=codex id=alic….com | shape=subscription | ok | lastSuccess=2026-11-30T07:00:00.000Z | lastAttempt=2026-11-30T07:00:00.000Z | failure=-",
+      "account service=codex id=a***@***.com | shape=subscription | ok | lastSuccess=2026-11-30T07:00:00.000Z | lastAttempt=2026-11-30T07:00:00.000Z | failure=-",
       "clientLogin app=gemini | shape=subscription | ok | lastSuccess=1970-01-01T00:00:00.000Z | lastAttempt=1970-01-01T00:00:00.000Z | failure=-",
       "provider app=claude id=rela…0001 | shape=script | failed | lastSuccess=- | lastAttempt=2026-11-30T08:00:00.000Z | failure=transient",
     ]);
     // 账号、供应商的完整 id 不出现在复制出去的文字里
-    expect(text).not.toContain("alice@example.com");
+    expect(text).not.toContain("alice");
+    expect(text).not.toContain("example");
     expect(text).not.toContain("relay-provider-0001");
   });
 

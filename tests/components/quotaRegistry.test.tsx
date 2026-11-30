@@ -1,7 +1,7 @@
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import { delay, http, HttpResponse } from "msw";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ProviderQuotaFooter } from "@/components/quota/ProviderQuotaFooter";
 import {
   accountQuotaRegistration,
@@ -9,11 +9,13 @@ import {
   isRefreshableAccountQuota,
   QUOTA_REGISTRY,
   quotaCardPlanQuery,
+  quotaRegistration,
+  useAccountQuotaPlans,
 } from "@/components/quota/quotaRegistry";
-import type { QuotaKind } from "@/components/quota/quotaView";
 import { AccountQuota } from "@/components/settings/auth/AccountQuota";
 import type { QuotaAccountService, QuotaDisplay } from "@/lib/api/subscription";
 import type { AppId } from "@/lib/api/types";
+import backend from "../config/backendConstants.json";
 import { server } from "../msw/server";
 import { quotaSource } from "../utils/quotaSource";
 import { createTestQueryClient } from "../utils/testQueryClient";
@@ -134,23 +136,96 @@ function renderCard(
 }
 
 describe("quota registry", () => {
+  // 种类和账号服务的清单取自后端生成的夹具（frontend_parity_tests.rs）：后端加了一种、
+  // 前端没登记，这里就会失败
   it("has an entry for every display kind the backend sends", () => {
-    const kinds: Record<QuotaKind, true> = {
-      copilotCli: true,
-      copilot: true,
-      codexAccount: true,
-      xaiAccount: true,
-      workbuddy: true,
-      codebuddy: true,
-      kimi: true,
-      claudeAccount: true,
-      agyAccount: true,
-      clientLogin: true,
-      script: true,
-    };
     expect(Object.keys(QUOTA_REGISTRY).sort()).toEqual(
-      Object.keys(kinds).sort(),
+      [...backend.quotaEnums.displayKinds].sort(),
     );
+    for (const kind of backend.quotaEnums.displayKinds) {
+      expect(quotaRegistration(kind), kind).toBeDefined();
+    }
+  });
+
+  it("has an account entry for every account service the backend sends", () => {
+    for (const service of backend.quotaEnums.accountServices) {
+      expect(accountQuotaRegistration(service)?.account, service).toBeDefined();
+    }
+  });
+
+  it("shows nothing for a display kind it does not know, and warns once", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const unknown = { kind: "futureKind" } as unknown as QuotaDisplay;
+      expect(quotaRegistration("futureKind")).toBeUndefined();
+      // 原型上的名字不是登记的种类
+      expect(quotaRegistration("toString")).toBeUndefined();
+      expect(quotaCardPlanQuery("claude", quotaSource(unknown))).toBeNull();
+
+      const client = createTestQueryClient();
+      const { container, rerender } = withClient(
+        client,
+        <div data-testid="card">
+          <span>card body</span>
+          <ProviderQuotaFooter
+            appId="claude"
+            provider={provider}
+            source={quotaSource(unknown)}
+          />
+        </div>,
+      );
+      rerender(
+        <QueryClientProvider client={client}>
+          <div data-testid="card">
+            <span>card body</span>
+            <ProviderQuotaFooter
+              appId="claude"
+              provider={provider}
+              source={quotaSource(unknown)}
+            />
+          </div>
+        </QueryClientProvider>,
+      );
+      // 卡片其余部分照常，额度区什么都不画
+      expect(screen.getByText("card body")).toBeInTheDocument();
+      expect(
+        container.querySelector('[data-testid="card"]')?.children,
+      ).toHaveLength(1);
+      const aboutKind = warn.mock.calls.filter((call) =>
+        String(call[0]).includes('"futureKind"'),
+      );
+      expect(aboutKind).toHaveLength(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("shows nothing for an account service it does not know, and warns once", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const unknown = "futureService" as QuotaAccountService;
+      expect(accountQuotaRegistration(unknown)).toBeUndefined();
+      function Row() {
+        const plans = useAccountQuotaPlans(unknown, ["acc"]);
+        return (
+          <div data-testid="row">
+            <span>row body {Object.keys(plans).length}</span>
+            <AccountQuota service={unknown} accountId="acc" login="me" />
+          </div>
+        );
+      }
+      const { container } = withClient(createTestQueryClient(), <Row />);
+      expect(screen.getByText("row body 0")).toBeInTheDocument();
+      expect(
+        container.querySelector('[data-testid="row"]')?.children,
+      ).toHaveLength(1);
+      const aboutService = warn.mock.calls.filter((call) =>
+        String(call[0]).includes('"futureService"'),
+      );
+      expect(aboutService).toHaveLength(1);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it.each<[QuotaDisplay, AppId]>([
@@ -214,21 +289,12 @@ describe("quota registry", () => {
     },
   );
 
-  it.each<QuotaAccountService>([
-    "codex",
-    "claude",
-    "xai",
-    "agy",
-    "copilot",
-    "kimi",
-    "codebuddy",
-    "workbuddy",
-  ])(
+  it.each(backend.quotaEnums.accountServices as QuotaAccountService[])(
     "queries a %s account row under the key the registry declares",
     async (service) => {
       const client = createTestQueryClient();
       const { keyPrefix, keySuffix } =
-        accountQuotaRegistration(service).account;
+        accountQuotaRegistration(service)!.account;
       const key = [...keyPrefix, "acc", ...(keySuffix?.("zh") ?? [])];
       withClient(
         client,

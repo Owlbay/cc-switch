@@ -82,11 +82,6 @@ impl QuotaSourceKey {
             Self::Provider { .. } => QuotaShape::Script,
         }
     }
-
-    /// 是不是官方账号的额度：只看键的种类，不是 `Provider` 就是。
-    pub fn is_official_account(&self) -> bool {
-        !matches!(self, Self::Provider { .. })
-    }
 }
 
 /// `AppType` 不走 serde：输出用 `as_str`，解析只走 `FromStr`。
@@ -111,13 +106,6 @@ mod app_type_str {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn only_provider_keys_are_not_official_accounts() {
-        assert!(QuotaSourceKey::client_login(AppType::Claude).is_official_account());
-        assert!(QuotaSourceKey::account(QuotaAccountService::Codex, "a").is_official_account());
-        assert!(!QuotaSourceKey::provider(AppType::Codex, "p").is_official_account());
-    }
 
     #[test]
     fn keys_serialize_tagged_camel_case_and_round_trip() {

@@ -54,17 +54,16 @@ export function RefreshAllQuotaButton() {
       size="regular"
       disabled={fetching}
       onClick={() => {
-        // 用户点的刷新：后端不用复用窗口里的结果
-        void refreshQuotaManually(() =>
-          Promise.all(
-            queryClient
-              .getQueryCache()
-              .findAll({
-                predicate: (query) =>
-                  isShownAccountQuotaQuery(query, queryClient),
-              })
-              .map((query) => query.fetch().catch(() => undefined)),
-          ),
+        const queries = queryClient.getQueryCache().findAll({
+          predicate: (query) => isShownAccountQuotaQuery(query, queryClient),
+        });
+        // 用户点的刷新：后端不用复用窗口里的结果。只有这次刷新的这些查询算手动
+        void refreshQuotaManually(
+          queries.map((query) => query.queryKey),
+          () =>
+            Promise.all(
+              queries.map((query) => query.fetch().catch(() => undefined)),
+            ),
         );
       }}
     >

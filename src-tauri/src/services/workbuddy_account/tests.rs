@@ -725,7 +725,7 @@ fn quota_cache_survives_re_captures_of_the_login() {
     manager.status().unwrap();
     let reloaded = fx.manager();
     assert_eq!(
-        reloaded.quota_context("u-1").unwrap().cached,
+        reloaded.quota_context("u-1").unwrap().unwrap().cached,
         Some(snapshot)
     );
 }

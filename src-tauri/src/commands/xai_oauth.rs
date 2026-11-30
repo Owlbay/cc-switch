@@ -4,7 +4,7 @@ use crate::proxy::providers::xai_oauth_auth::{XaiOAuthError, XaiOAuthManager};
 use crate::proxy::providers::XAI_API_BASE_URL;
 use crate::services::model_fetch::FetchedModel;
 use crate::services::quota::{
-    self, QuotaAccountService, QuotaRequest, QuotaSourceKey, QuotaTrigger,
+    self, QuotaAccountService, QuotaFetchError, QuotaRequest, QuotaSourceKey, QuotaTrigger,
 };
 use crate::services::subscription::{CredentialStatus, SubscriptionQuota};
 use serde::Deserialize;
@@ -49,7 +49,7 @@ pub(crate) async fn query_xai_oauth_quota_for(
     state: &XaiOAuthState,
     account_id: Option<String>,
     with_plan: bool,
-) -> Result<SubscriptionQuota, String> {
+) -> Result<SubscriptionQuota, QuotaFetchError> {
     let manager = state.0.read().await;
 
     let Some(id) = resolve_account_id(&manager, account_id).await else {
@@ -62,7 +62,9 @@ pub(crate) async fn query_xai_oauth_quota_for(
         // 网络 / 刷新端点暂时失败不代表登录失效：以 Err 传播，前端 retry 并保留
         // 上次成功值；只有确定的凭据问题才标成过期。
         Err(e) if is_transient_token_error(&e) => {
-            return Err(format!("xAI OAuth token unavailable: {e}"));
+            return Err(QuotaFetchError::transient(format!(
+                "xAI OAuth token unavailable: {e}"
+            )));
         }
         Err(e) => {
             return Ok(SubscriptionQuota::error(
@@ -94,7 +96,7 @@ pub(crate) async fn query_xai_oauth_quota_for(
 pub(crate) async fn query_grokbuild_quota_with_managed_fallback(
     state: Option<&XaiOAuthState>,
     with_plan: bool,
-) -> Result<SubscriptionQuota, String> {
+) -> Result<SubscriptionQuota, QuotaFetchError> {
     let primary =
         crate::services::subscription_grok::get_grok_subscription_quota_with_plan(with_plan)
             .await?;
@@ -113,8 +115,8 @@ pub(crate) async fn query_grokbuild_quota_with_managed_fallback(
 /// 并保留上次成功值，不用 Grok CLI 那份「令牌过期」盖掉。
 fn pick_grokbuild_quota(
     primary: SubscriptionQuota,
-    managed: Result<SubscriptionQuota, String>,
-) -> Result<SubscriptionQuota, String> {
+    managed: Result<SubscriptionQuota, QuotaFetchError>,
+) -> Result<SubscriptionQuota, QuotaFetchError> {
     match managed? {
         mut quota if quota.success => {
             quota.tool = "grokbuild".to_string();
@@ -207,6 +209,7 @@ fn is_transient_token_error(error: &XaiOAuthError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::quota::QuotaFailureKind;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -246,10 +249,13 @@ mod tests {
 
         let err = pick_grokbuild_quota(
             primary(),
-            Err("xAI OAuth token unavailable: timeout".into()),
+            Err(QuotaFetchError::transient(
+                "xAI OAuth token unavailable: timeout",
+            )),
         )
         .expect_err("transient managed failure must propagate");
-        assert!(err.contains("timeout"));
+        assert_eq!(err.kind, QuotaFailureKind::Transient);
+        assert!(err.message.contains("timeout"));
 
         let kept = pick_grokbuild_quota(
             primary(),
@@ -291,7 +297,11 @@ mod tests {
         let net_err = query_xai_oauth_quota_for(&state, None, false)
             .await
             .expect_err("connection failure during refresh must propagate as Err");
-        assert!(net_err.contains("xAI OAuth token unavailable"), "{net_err}");
+        assert_eq!(net_err.kind, QuotaFailureKind::Transient, "{net_err}");
+        assert!(
+            net_err.message.contains("xAI OAuth token unavailable"),
+            "{net_err}"
+        );
         assert!(
             state.0.read().await.get_status().await.authenticated,
             "transient transport failure must not mark account requires_reauth"
@@ -313,7 +323,11 @@ mod tests {
         let err_503 = query_xai_oauth_quota_for(&state, Some("acct-503".to_string()), false)
             .await
             .expect_err("HTTP 503 during refresh must propagate as Err");
-        assert!(err_503.contains("xAI OAuth token unavailable"), "{err_503}");
+        assert_eq!(err_503.kind, QuotaFailureKind::Transient, "{err_503}");
+        assert!(
+            err_503.message.contains("xAI OAuth token unavailable"),
+            "{err_503}"
+        );
 
         // 3. Upstream HTTP 502 HTML gateway page
         let html_502 = serve_single_http_response(
@@ -331,7 +345,11 @@ mod tests {
         let err_502 = query_xai_oauth_quota_for(&state, Some("acct-502".to_string()), false)
             .await
             .expect_err("HTTP 502 HTML gateway error during refresh must propagate as Err");
-        assert!(err_502.contains("xAI OAuth token unavailable"), "{err_502}");
+        assert_eq!(err_502.kind, QuotaFailureKind::Transient, "{err_502}");
+        assert!(
+            err_502.message.contains("xAI OAuth token unavailable"),
+            "{err_502}"
+        );
     }
 
     #[tokio::test]

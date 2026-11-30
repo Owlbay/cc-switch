@@ -62,6 +62,86 @@ impl QuotaFailureKind {
     }
 }
 
+impl QuotaFailureKind {
+    /// 确定性失败：再查一次也一样，要用户动手（重新登录、改配置、等客户端刷新令牌）。
+    /// 瞬时失败不覆盖它——托盘上的「登录过期」不会因为后来一次断网变成笼统的失败。
+    pub fn is_deterministic(self) -> bool {
+        match self {
+            Self::LoginExpired
+            | Self::TokenRefreshPending
+            | Self::NoCredentials
+            | Self::ConfigError => true,
+            Self::Transient | Self::Unavailable => false,
+        }
+    }
+}
+
+/// 取数以报错告终（没有结果可给）：带着失败类别，仓库按类别记这次失败。
+///
+/// 类别由报错的地方给出。只有传输层错误（连不上、超时、读响应体中断）是瞬时；没有账号、
+/// 读不到登录归 [`QuotaFailureKind::NoCredentials`]，上游拒了凭据归
+/// [`QuotaFailureKind::LoginExpired`]，其余归 [`QuotaFailureKind::ConfigError`]。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuotaFetchError {
+    pub kind: QuotaFailureKind,
+    pub message: String,
+}
+
+impl QuotaFetchError {
+    pub fn new(kind: QuotaFailureKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    /// 传输层错误：连不上、超时、读响应体中断。
+    pub fn transient(message: impl Into<String>) -> Self {
+        Self::new(QuotaFailureKind::Transient, message)
+    }
+
+    /// 没有账号、没登录、登录信息读不出来。
+    pub fn no_credentials(message: impl Into<String>) -> Self {
+        Self::new(QuotaFailureKind::NoCredentials, message)
+    }
+
+    /// 上游拒了凭据。
+    pub fn login_expired(message: impl Into<String>) -> Self {
+        Self::new(QuotaFailureKind::LoginExpired, message)
+    }
+
+    /// 配置、数据或程序内部的错误：重试也一样。
+    pub fn config(message: impl Into<String>) -> Self {
+        Self::new(QuotaFailureKind::ConfigError, message)
+    }
+
+    /// 给报错文案加上是哪一步失败的，类别不变。
+    pub fn context(mut self, step: &str) -> Self {
+        self.message = format!("{step}: {}", self.message);
+        self
+    }
+}
+
+impl std::fmt::Display for QuotaFetchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// 只有一句文案、没标类别的报错按确定性失败算：宁可立刻透出，也不把配置问题当成网络抖动
+/// 一直重试。传输层错误要在报错处用 [`QuotaFetchError::transient`] 标明。
+impl From<String> for QuotaFetchError {
+    fn from(message: String) -> Self {
+        Self::config(message)
+    }
+}
+
+impl From<QuotaFetchError> for String {
+    fn from(error: QuotaFetchError) -> Self {
+        error.message
+    }
+}
+
 /// 订阅额度形状的结果（凭据状态 + 成败）没另外标明类别时怎么归。
 fn by_credentials(success: bool, status: &CredentialStatus) -> Option<QuotaFailureKind> {
     if success {

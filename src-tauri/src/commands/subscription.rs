@@ -23,7 +23,9 @@ pub async fn get_subscription_quota(
     trigger: Option<QuotaTrigger>,
 ) -> Result<SubscriptionQuota, String> {
     let Ok(app_type) = AppType::from_str(&tool) else {
-        return crate::services::subscription::get_subscription_quota(&tool).await;
+        return crate::services::subscription::get_subscription_quota(&tool)
+            .await
+            .map_err(String::from);
     };
     let request = QuotaRequest::new(QuotaSourceKey::client_login(app_type)).with_plan();
     let refreshed = quota::refresh_interactive(&app, request, trigger).await?;

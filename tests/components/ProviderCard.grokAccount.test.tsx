@@ -5,9 +5,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ProviderCard } from "@/components/providers/ProviderCard";
 import type { ManagedAuthStatus } from "@/lib/api";
 import type { Provider } from "@/types";
-import type { ProviderQuotaSource } from "@/lib/api/subscription";
 import { createTestQueryClient } from "../utils/testQueryClient";
-import { quotaSource, seedQuotaSource } from "../utils/quotaSource";
+import { resolvedQuotaSource, seedQuotaSource } from "../utils/quotaSource";
 
 const authGetStatus = vi.hoisted(() => vi.fn());
 const xaiQuotaFooterProps = vi.hoisted(() => vi.fn());
@@ -122,24 +121,6 @@ const xaiAccount = (
   requires_reauth: false,
 });
 
-/**
- * 后端对 Grok 官方卡解析出的额度来源：绑了 xAI 账号的默认查这个号（关掉就不查），
- * 没绑的开了官方订阅才查 Grok CLI 的登录。
- */
-function resolvedSource(provider: Provider): ProviderQuotaSource | null {
-  const accountId = provider.meta?.authBinding?.accountId;
-  const usage = provider.meta?.usage_script;
-  if (accountId) {
-    return usage?.enabled === false
-      ? null
-      : quotaSource(
-          { kind: "xaiAccount", accountId },
-          usage?.autoQueryInterval ?? 5,
-        );
-  }
-  return usage?.enabled ? quotaSource({ kind: "clientLogin" }, 0) : null;
-}
-
 function renderGrokCard(
   provider: Provider,
   options: {
@@ -153,7 +134,7 @@ function renderGrokCard(
     queryClient,
     "grokbuild",
     provider.id,
-    resolvedSource(provider),
+    resolvedQuotaSource("grokbuild", provider),
   );
   const boundId = provider.meta?.authBinding?.accountId;
   if (options.planName) {

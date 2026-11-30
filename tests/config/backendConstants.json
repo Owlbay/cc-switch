@@ -460,5 +460,44 @@
         "dsh"
       ]
     }
-  ]
+  ],
+  "quotaEnums": {
+    "displayKinds": [
+      "copilotCli",
+      "copilot",
+      "codexAccount",
+      "xaiAccount",
+      "workbuddy",
+      "codebuddy",
+      "kimi",
+      "claudeAccount",
+      "agyAccount",
+      "clientLogin",
+      "script"
+    ],
+    "accountServices": [
+      "codex",
+      "claude",
+      "xai",
+      "agy",
+      "copilot",
+      "kimi",
+      "codebuddy",
+      "workbuddy"
+    ],
+    "failureKinds": [
+      "loginExpired",
+      "tokenRefreshPending",
+      "noCredentials",
+      "configError",
+      "transient",
+      "unavailable"
+    ],
+    "shapes": [
+      "subscription",
+      "script",
+      "codebuddy",
+      "workbuddy"
+    ]
+  }
 }

@@ -34,6 +34,7 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 
 use crate::error::AppError;
+use crate::services::quota::QuotaFetchError;
 
 const STORE_FILENAME: &str = "codebuddy_accounts.json";
 const STASH_FILENAME: &str = "codebuddy-login-stash.json";
@@ -554,7 +555,11 @@ impl CodebuddyAccountManager {
     /// 这个账号的套餐与积分。先把凭据文件里现在那份收回来（当前登录的号用 CodeBuddy 刚续过的
     /// 令牌），再用副本里的 accessToken 只读查询；令牌过期时不查也不续期。
     /// 多久之内不重查由统一刷新入口决定，这里每次都真的查。
-    pub async fn quota(&self, account_id: &str, lang: &str) -> Result<CodebuddyQuota, AppError> {
+    pub async fn quota(
+        &self,
+        account_id: &str,
+        lang: &str,
+    ) -> Result<CodebuddyQuota, QuotaFetchError> {
         let lang = quota_lang(lang);
 
         let raw = {
@@ -562,13 +567,17 @@ impl CodebuddyAccountManager {
             let live = self.read_live();
             let (_, changed) = absorb(&mut store, &live, false);
             if changed {
-                self.persist(&store)?;
+                self.persist(&store)
+                    .map_err(|error| QuotaFetchError::config(error.to_string()))?;
             }
+            // 账号表里没有这个号：没有凭据可查
             store
                 .accounts
                 .get(account_id)
                 .map(|account| account.raw.clone())
-                .ok_or_else(|| account_not_found(account_id))?
+                .ok_or_else(|| {
+                    QuotaFetchError::no_credentials(account_not_found(account_id).to_string())
+                })?
         };
         let Some(creds) = quota::credentials_of(&raw) else {
             return Ok(CodebuddyQuota::failed(

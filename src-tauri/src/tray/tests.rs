@@ -418,8 +418,8 @@ fn copilot_proxy_without_usage_config_still_shows_quota_in_tray() {
     for app in [AppType::Codex, AppType::Claude, AppType::GrokBuild] {
         assert_eq!(tray_usage_key(&app, &copilot, &runtime), Some(key.clone()));
     }
-    // 官方账号的键：开了「只手动查询额度」时刷新入口不替它自动查
-    assert!(key.is_official_account());
+    // 查的是官方账号接口：开了「只手动查询额度」时刷新入口不替它自动查
+    assert!(queries_official_api(&AppType::Codex, &copilot, &runtime));
 
     // 缓存里有 Copilot 结果时面板行 / 在用行都能读到
     let cache = QuotaStore::new();
@@ -454,6 +454,12 @@ fn copilot_proxy_without_usage_config_still_shows_quota_in_tray() {
         resolved_key(&AppType::Codex, &copilot),
         Some(QuotaSourceKey::provider(AppType::Codex, "copilot"))
     );
+    // 键按供应商存，查的仍是 GitHub 的接口：照样受「只手动查询额度」约束
+    assert!(queries_official_api(
+        &AppType::Codex,
+        &copilot,
+        &QuotaRuntime::default()
+    ));
     cache.seed(
         QuotaSourceKey::provider(AppType::Codex, "copilot".to_string()),
         result,
@@ -461,38 +467,117 @@ fn copilot_proxy_without_usage_config_still_shows_quota_in_tray() {
     assert!(usage_view(&cache, &zh(), &AppType::Codex, &copilot, "copilot").is_some());
 }
 
+/// 这张卡的额度查询打的是不是官方账号接口（「只手动查询额度」只拦这种）。
+fn queries_official_api(app: &AppType, provider: &Provider, runtime: &QuotaRuntime) -> bool {
+    quota::resolve(app, provider, runtime)
+        .expect("card has a quota source")
+        .queries_official_api()
+}
+
+/// 开了「只手动查询额度」时刷新入口只拦查官方账号接口的请求（策略本身见 `quota::refresh`
+/// 的测试）。是不是官方接口由来源解析给出：归到账号键的是，授权中心里定不出账号、回退到
+/// 按供应商存的官方订阅 / Copilot 查询也是；第三方余额 / 套餐 / 自定义脚本不是。
 #[test]
 fn manual_only_quota_skips_official_accounts_but_not_third_party_scripts() {
-    let official = [
-        account_key(QuotaAccountService::Codex, "acct"),
-        account_key(QuotaAccountService::Claude, "acct"),
-        QuotaSourceKey::client_login(AppType::Claude),
-    ];
-    // 开了「只手动查询额度」时刷新入口只拦官方账号的键（见 `quota::refresh` 的测试）
-    for key in &official {
-        assert!(key.is_official_account());
-    }
-
-    // 以前经脚本路径查官方账号的：Copilot 卡、xAI OAuth（官方订阅模板）。现在都归到账号键，
-    // 是不是官方账号只看键的种类。
-    let runtime = QuotaRuntime {
+    let signed_in = QuotaRuntime {
+        codex_default_account: Some("cx-1".to_string()),
         copilot_default_account: Some("gh-1".to_string()),
         xai_default_account: Some("xai-1".to_string()),
         ..Default::default()
     };
+    let signed_out = QuotaRuntime::default();
+    let by_provider = || Some(QuotaSourceKey::provider(AppType::Claude, "script"));
+
     let copilot = script_provider("github_copilot", Some("github_copilot"));
     let xai = script_provider("official_subscription", Some("xai_oauth"));
-    for (provider, expected) in [
-        (&copilot, account_key(QuotaAccountService::Copilot, "gh-1")),
-        (&xai, account_key(QuotaAccountService::Xai, "xai-1")),
-    ] {
-        let key = tray_usage_key(&AppType::Claude, provider, &runtime);
-        assert_eq!(key, Some(expected.clone()));
-        assert!(expected.is_official_account());
-    }
+    let codex_oauth = script_provider("official_subscription", Some("codex_oauth"));
+    // 中转站的卡（有自己的地址，不是官方卡）
+    let relay = |template: &str| {
+        let mut provider = script_provider(template, None);
+        provider.settings_config =
+            serde_json::json!({ "env": { "ANTHROPIC_BASE_URL": "https://relay.example" } });
+        provider
+    };
+    // 第三方卡上存着启用的官方订阅模板
+    let official_template = relay("official_subscription");
+    // 自定义脚本、余额、套餐：不是官方账号
+    let custom = relay("custom");
+    let balance = relay("balance");
+    let token_plan = relay("token_plan");
+    // OAuth 卡上存的是自定义脚本：回退时跑的是脚本，不是官方接口
+    let codex_oauth_custom = script_provider("custom", Some("codex_oauth"));
 
-    // 第三方余额 / 套餐脚本不是官方账号，照常刷新。
-    assert!(!QuotaSourceKey::provider(AppType::Claude, "script").is_official_account());
+    // (卡, 授权中心状态, 期望的键, 查的是不是官方接口)
+    let cases: Vec<(&str, &Provider, &QuotaRuntime, Option<QuotaSourceKey>, bool)> = vec![
+        (
+            "Copilot 卡：按账号",
+            &copilot,
+            &signed_in,
+            Some(account_key(QuotaAccountService::Copilot, "gh-1")),
+            true,
+        ),
+        (
+            "xAI OAuth 卡：按账号",
+            &xai,
+            &signed_in,
+            Some(account_key(QuotaAccountService::Xai, "xai-1")),
+            true,
+        ),
+        (
+            "Codex OAuth 卡：按账号",
+            &codex_oauth,
+            &signed_in,
+            Some(account_key(QuotaAccountService::Codex, "cx-1")),
+            true,
+        ),
+        (
+            "Copilot 卡，授权中心没有账号：回退到供应商键，仍是官方接口",
+            &copilot,
+            &signed_out,
+            by_provider(),
+            true,
+        ),
+        (
+            "xAI OAuth 卡，授权中心没有账号：回退到供应商键，仍是官方接口",
+            &xai,
+            &signed_out,
+            by_provider(),
+            true,
+        ),
+        (
+            "Codex OAuth 卡，授权中心没有账号：回退到供应商键，仍是官方接口",
+            &codex_oauth,
+            &signed_out,
+            by_provider(),
+            true,
+        ),
+        (
+            "第三方卡上的官方订阅模板",
+            &official_template,
+            &signed_out,
+            by_provider(),
+            true,
+        ),
+        (
+            "Codex OAuth 卡回退时跑自定义脚本",
+            &codex_oauth_custom,
+            &signed_out,
+            by_provider(),
+            false,
+        ),
+        ("自定义脚本", &custom, &signed_out, by_provider(), false),
+        ("余额", &balance, &signed_out, by_provider(), false),
+        ("套餐", &token_plan, &signed_out, by_provider(), false),
+    ];
+    for (name, provider, runtime, expected_key, official) in cases {
+        let source = quota::resolve(&AppType::Claude, provider, runtime).expect(name);
+        assert_eq!(source.key, expected_key, "{name}");
+        assert_eq!(source.queries_official_api(), official, "{name}");
+        // 托盘悬停、面板补查用的就是这份请求：策略读它带的标志
+        let request = source.request().expect(name);
+        assert_eq!(request.queries_official_api(), official, "{name}");
+        assert_eq!(Some(request.key), expected_key, "{name}");
+    }
 }
 
 fn make_quota(tool: &str, success: bool, tiers: Vec<QuotaTier>) -> SubscriptionQuota {
@@ -812,6 +897,61 @@ fn flattened_subscription_tiers_match_the_subscription_text() {
     );
 }
 
+/// 脚本形状的失败按取数处给的类别显示：没登录 / 授权中心里没有这个号不说话（不多出一个
+/// 「查询失败」），登录过期、令牌待刷新各说各的，其余才是笼统的失败。
+#[test]
+fn failed_script_results_are_shown_by_their_failure_kind() {
+    let failed = |kind| UsageResult {
+        failure_kind: kind,
+        success: false,
+        data: None,
+        error: Some("boom".to_string()),
+    };
+    let cases = [
+        (Some(QuotaFailureKind::NoCredentials), None),
+        (
+            Some(QuotaFailureKind::LoginExpired),
+            Some(QuotaFailure::LoginExpired),
+        ),
+        (
+            Some(QuotaFailureKind::TokenRefreshPending),
+            Some(QuotaFailure::TokenRefreshPending),
+        ),
+        (
+            Some(QuotaFailureKind::ConfigError),
+            Some(QuotaFailure::Other),
+        ),
+        (Some(QuotaFailureKind::Transient), Some(QuotaFailure::Other)),
+        (None, Some(QuotaFailure::Other)),
+    ];
+    for (kind, expected) in cases {
+        assert_eq!(
+            format_script_result(&zh(), &failed(kind)),
+            expected.map(QuotaView::Failed),
+            "{kind:?}"
+        );
+    }
+
+    // Copilot 反代卡而授权中心里没有 GitHub 账号：取数报「没有凭据」，托盘不显示
+    let store = QuotaStore::new();
+    let key = QuotaSourceKey::provider(AppType::Codex, "copilot");
+    store.seed_fetch_error(
+        key.clone(),
+        &quota::QuotaFetchError::no_credentials("no GitHub account"),
+    );
+    assert_eq!(cached_usage_view(&store, &zh(), Some(&key)), None);
+    // 之后断网：传输报错不把「没登录」降级成查询失败
+    store.seed_error(key.clone(), "Network error");
+    assert_eq!(cached_usage_view(&store, &zh(), Some(&key)), None);
+    // 从没查到过的卡断网：没有可信的旧值，按失败显示
+    let fresh = QuotaStore::new();
+    fresh.seed_error(key.clone(), "Network error");
+    assert_eq!(
+        cached_usage_view(&fresh, &zh(), Some(&key)),
+        Some(QuotaView::Failed(QuotaFailure::Other))
+    );
+}
+
 #[test]
 fn balance_is_shown_and_never_warns_before_running_out() {
     let balance = |remaining: f64, total: Option<f64>| UsageData {
@@ -992,6 +1132,66 @@ fn managed_codex_quota_stays_out_of_the_app_wide_tray_cache() {
         source(None),
         Some(QuotaSourceKey::client_login(AppType::Codex))
     );
+}
+
+/// 在用的是绑了号的 Antigravity 官方卡：agy 实时查到的那份同时写在账号键和客户端登录的
+/// 键下，托盘重建不把客户端登录那份清掉（清了只会让没绑号的官方卡再起一次 agy）。
+/// 在用的换成第三方卡时，客户端登录那份是别家留下的，照旧清掉。
+#[test]
+fn agy_bound_card_in_use_keeps_the_client_login_snapshot_fetch_wrote_alongside() {
+    let runtime = QuotaRuntime {
+        agy_can_switch: true,
+        ..Default::default()
+    };
+    let bound: Provider = serde_json::from_value(serde_json::json!({
+        "id": "agy-bound",
+        "name": "Antigravity",
+        "category": "official",
+        "settingsConfig": {},
+        "meta": {
+            "authBinding": {
+                "source": "managed_account",
+                "authProvider": "agy_oauth",
+                "accountId": "sub-a"
+            },
+            "usage_script": {
+                "enabled": true,
+                "language": "javascript",
+                "code": "",
+                "templateType": "official_subscription"
+            }
+        }
+    }))
+    .unwrap();
+    let account = account_key(QuotaAccountService::Agy, "sub-a");
+    let client_login = QuotaSourceKey::client_login(AppType::Agy);
+    assert_eq!(
+        tray_usage_key(&AppType::Agy, &bound, &runtime),
+        Some(account.clone())
+    );
+
+    let store = QuotaStore::new();
+    let quota = make_quota("agy", true, vec![tier(TIER_FIVE_HOUR, 10.0)]);
+    store.seed(account.clone(), quota.clone());
+    store.seed(client_login.clone(), quota);
+    for _ in 0..2 {
+        assert!(
+            super::usage_view(&store, &en(), &AppType::Agy, &bound, &bound.id, &runtime).is_some()
+        );
+    }
+    assert!(store.contains(&client_login));
+    assert!(store.contains(&account));
+
+    let relay: Provider = serde_json::from_value(serde_json::json!({
+        "id": "agy-relay",
+        "name": "Relay",
+        "settingsConfig": {
+            "env": { "GEMINI_API_KEY": "k", "GOOGLE_GEMINI_BASE_URL": "https://relay.example" }
+        }
+    }))
+    .unwrap();
+    super::usage_view(&store, &en(), &AppType::Agy, &relay, &relay.id, &runtime);
+    assert!(!store.contains(&client_login));
 }
 
 #[test]

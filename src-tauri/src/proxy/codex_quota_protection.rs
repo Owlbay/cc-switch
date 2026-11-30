@@ -316,9 +316,16 @@ pub(crate) async fn admit(
         .get("chatgpt-account-id")
         .and_then(|value| value.to_str().ok());
     cache()
-        .admit_with(account_key(token, account_id), &config, now_unix(), || {
-            query_codex_usage(token, account_id, "codex", "ChatGPT login needs refreshing")
-        })
+        .admit_with(
+            account_key(token, account_id),
+            &config,
+            now_unix(),
+            || async {
+                query_codex_usage(token, account_id, "codex", "ChatGPT login needs refreshing")
+                    .await
+                    .map_err(String::from)
+            },
+        )
         .await
 }
 

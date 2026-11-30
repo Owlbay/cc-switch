@@ -1,0 +1,2051 @@
+{
+  "runtimes": {
+    "signedOut": {
+      "codexDefaultAccount": null,
+      "copilotDefaultAccount": null,
+      "xaiDefaultAccount": null,
+      "copilotCliAccount": null,
+      "agyCanSwitch": true
+    },
+    "signedIn": {
+      "codexDefaultAccount": "cx-default",
+      "copilotDefaultAccount": "gh-default",
+      "xaiDefaultAccount": "xai-default",
+      "copilotCliAccount": "gh-cli",
+      "agyCanSwitch": true
+    },
+    "signedOutNoAgySwitch": {
+      "codexDefaultAccount": null,
+      "copilotDefaultAccount": null,
+      "xaiDefaultAccount": null,
+      "copilotCliAccount": null,
+      "agyCanSwitch": false
+    }
+  },
+  "cards": [
+    {
+      "provider": {
+        "id": "cached-usage-provider",
+        "name": "cached-usage-provider",
+        "settingsConfig": {
+          "env": {
+            "ANTHROPIC_BASE_URL": "https://example.com"
+          }
+        },
+        "meta": {
+          "usage_script": {
+            "enabled": false,
+            "language": "javascript",
+            "code": "",
+            "templateType": "custom"
+          }
+        },
+        "category": "custom"
+      },
+      "sources": {
+        "claude": {
+          "signedOut": null,
+          "signedIn": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "cached-usage-provider",
+        "name": "cached-usage-provider",
+        "settingsConfig": {
+          "env": {
+            "ANTHROPIC_BASE_URL": "https://example.com"
+          }
+        },
+        "meta": {
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "templateType": "custom"
+          }
+        },
+        "category": "custom"
+      },
+      "sources": {
+        "claude": {
+          "signedOut": {
+            "key": {
+              "kind": "provider",
+              "app": "claude",
+              "providerId": "cached-usage-provider"
+            },
+            "display": {
+              "kind": "script",
+              "multiPlan": true
+            },
+            "autoQueryMinutes": 0
+          },
+          "signedIn": {
+            "key": {
+              "kind": "provider",
+              "app": "claude",
+              "providerId": "cached-usage-provider"
+            },
+            "display": {
+              "kind": "script",
+              "multiPlan": true
+            },
+            "autoQueryMinutes": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "cached-usage-provider",
+        "name": "cached-usage-provider",
+        "settingsConfig": {
+          "env": {
+            "ANTHROPIC_BASE_URL": "https://example.com"
+          }
+        },
+        "meta": {
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "templateType": "github_copilot"
+          }
+        },
+        "category": "custom"
+      },
+      "sources": {
+        "claude": {
+          "signedOut": {
+            "key": {
+              "kind": "provider",
+              "app": "claude",
+              "providerId": "cached-usage-provider"
+            },
+            "display": {
+              "kind": "copilot",
+              "accountId": null
+            },
+            "autoQueryMinutes": null
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "copilot",
+              "accountId": "gh-default"
+            },
+            "display": {
+              "kind": "copilot",
+              "accountId": null
+            },
+            "autoQueryMinutes": null
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "cached-usage-provider",
+        "name": "cached-usage-provider",
+        "settingsConfig": {
+          "env": {
+            "ANTHROPIC_BASE_URL": "https://example.com"
+          }
+        },
+        "meta": {
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "templateType": "official_subscription"
+          }
+        },
+        "category": "custom"
+      },
+      "sources": {
+        "claude": {
+          "signedOut": {
+            "key": {
+              "kind": "provider",
+              "app": "claude",
+              "providerId": "cached-usage-provider"
+            },
+            "display": {
+              "kind": "script",
+              "multiPlan": false
+            },
+            "autoQueryMinutes": 0
+          },
+          "signedIn": {
+            "key": {
+              "kind": "provider",
+              "app": "claude",
+              "providerId": "cached-usage-provider"
+            },
+            "display": {
+              "kind": "script",
+              "multiPlan": false
+            },
+            "autoQueryMinutes": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "cached-usage-provider",
+        "name": "cached-usage-provider",
+        "settingsConfig": {
+          "env": {
+            "ANTHROPIC_BASE_URL": "https://example.com"
+          }
+        },
+        "meta": {
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "templateType": "token_plan"
+          }
+        },
+        "category": "custom"
+      },
+      "sources": {
+        "claude": {
+          "signedOut": {
+            "key": {
+              "kind": "provider",
+              "app": "claude",
+              "providerId": "cached-usage-provider"
+            },
+            "display": {
+              "kind": "script",
+              "multiPlan": false
+            },
+            "autoQueryMinutes": 0
+          },
+          "signedIn": {
+            "key": {
+              "kind": "provider",
+              "app": "claude",
+              "providerId": "cached-usage-provider"
+            },
+            "display": {
+              "kind": "script",
+              "multiPlan": false
+            },
+            "autoQueryMinutes": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "agy-official",
+        "name": "agy-official",
+        "settingsConfig": {
+          "config": {}
+        },
+        "meta": {},
+        "category": "official"
+      },
+      "sources": {
+        "agy": {
+          "signedOut": {
+            "key": {
+              "kind": "clientLogin",
+              "app": "agy"
+            },
+            "display": {
+              "kind": "clientLogin"
+            },
+            "autoQueryMinutes": 0
+          },
+          "signedIn": {
+            "key": {
+              "kind": "clientLogin",
+              "app": "agy"
+            },
+            "display": {
+              "kind": "clientLogin"
+            },
+            "autoQueryMinutes": 0
+          },
+          "signedOutNoAgySwitch": {
+            "key": {
+              "kind": "clientLogin",
+              "app": "agy"
+            },
+            "display": {
+              "kind": "clientLogin"
+            },
+            "autoQueryMinutes": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "cached-usage-provider",
+        "name": "cached-usage-provider",
+        "settingsConfig": {
+          "env": {
+            "ANTHROPIC_BASE_URL": "https://example.com"
+          }
+        },
+        "meta": {
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "templateType": "custom"
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "claude": {
+          "signedOut": null,
+          "signedIn": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "cached-usage-provider",
+        "name": "cached-usage-provider",
+        "settingsConfig": {
+          "env": {
+            "ANTHROPIC_BASE_URL": "https://example.com"
+          }
+        },
+        "meta": {
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "templateType": "official_subscription"
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "claude": {
+          "signedOut": {
+            "key": {
+              "kind": "clientLogin",
+              "app": "claude"
+            },
+            "display": {
+              "kind": "clientLogin"
+            },
+            "autoQueryMinutes": 0
+          },
+          "signedIn": {
+            "key": {
+              "kind": "clientLogin",
+              "app": "claude"
+            },
+            "display": {
+              "kind": "clientLogin"
+            },
+            "autoQueryMinutes": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "claude-official",
+        "name": "claude-official",
+        "settingsConfig": {
+          "env": {}
+        },
+        "meta": {
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "templateType": "official_subscription"
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "claude": {
+          "signedOut": {
+            "key": {
+              "kind": "clientLogin",
+              "app": "claude"
+            },
+            "display": {
+              "kind": "clientLogin"
+            },
+            "autoQueryMinutes": 0
+          },
+          "signedIn": {
+            "key": {
+              "kind": "clientLogin",
+              "app": "claude"
+            },
+            "display": {
+              "kind": "clientLogin"
+            },
+            "autoQueryMinutes": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "codex-official",
+        "name": "codex-official",
+        "settingsConfig": {
+          "auth": {},
+          "config": ""
+        },
+        "meta": {},
+        "category": "official"
+      },
+      "sources": {
+        "codex": {
+          "signedOut": null,
+          "signedIn": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "grokbuild-official",
+        "name": "grokbuild-official",
+        "settingsConfig": {
+          "config": ""
+        },
+        "meta": {
+          "usage_script": {
+            "enabled": false,
+            "language": "javascript",
+            "code": "",
+            "templateType": "official_subscription"
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "grokbuild": {
+          "signedOut": null,
+          "signedIn": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "grokbuild-official",
+        "name": "grokbuild-official",
+        "settingsConfig": {
+          "config": ""
+        },
+        "meta": {
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "templateType": "official_subscription"
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "grokbuild": {
+          "signedOut": {
+            "key": {
+              "kind": "clientLogin",
+              "app": "grokbuild"
+            },
+            "display": {
+              "kind": "clientLogin"
+            },
+            "autoQueryMinutes": 0
+          },
+          "signedIn": {
+            "key": {
+              "kind": "clientLogin",
+              "app": "grokbuild"
+            },
+            "display": {
+              "kind": "clientLogin"
+            },
+            "autoQueryMinutes": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "legacy-api-key",
+        "name": "legacy-api-key",
+        "settingsConfig": {
+          "auth": {
+            "OPENAI_API_KEY": "sk-stored"
+          },
+          "config": ""
+        },
+        "meta": {},
+        "category": "official"
+      },
+      "sources": {
+        "codex": {
+          "signedOut": null,
+          "signedIn": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "legacy-unbound",
+        "name": "legacy-unbound",
+        "settingsConfig": {
+          "auth": {},
+          "config": ""
+        },
+        "meta": {
+          "providerType": "codex_oauth"
+        },
+        "category": "official"
+      },
+      "sources": {
+        "codex": {
+          "signedOut": null,
+          "signedIn": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "official",
+        "name": "official",
+        "settingsConfig": {
+          "config": {}
+        },
+        "meta": {
+          "usage_script": {
+            "enabled": false,
+            "language": "javascript",
+            "code": "",
+            "templateType": "official_subscription"
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "agy": {
+          "signedOut": null,
+          "signedIn": null,
+          "signedOutNoAgySwitch": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "official",
+        "name": "official",
+        "settingsConfig": {
+          "config": {}
+        },
+        "meta": {
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "templateType": "official_subscription"
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "agy": {
+          "signedOut": {
+            "key": {
+              "kind": "clientLogin",
+              "app": "agy"
+            },
+            "display": {
+              "kind": "clientLogin"
+            },
+            "autoQueryMinutes": 0
+          },
+          "signedIn": {
+            "key": {
+              "kind": "clientLogin",
+              "app": "agy"
+            },
+            "display": {
+              "kind": "clientLogin"
+            },
+            "autoQueryMinutes": 0
+          },
+          "signedOutNoAgySwitch": {
+            "key": {
+              "kind": "clientLogin",
+              "app": "agy"
+            },
+            "display": {
+              "kind": "clientLogin"
+            },
+            "autoQueryMinutes": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "managed-official",
+        "name": "managed-official",
+        "settingsConfig": {
+          "env": {
+            "ANTHROPIC_BASE_URL": "https://chatgpt.com/backend-api/codex"
+          }
+        },
+        "meta": {
+          "providerType": "codex_oauth"
+        },
+        "category": "third_party"
+      },
+      "sources": {
+        "claude": {
+          "signedOut": {
+            "key": null,
+            "display": {
+              "kind": "codexAccount",
+              "accountId": null
+            },
+            "autoQueryMinutes": null
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "codex",
+              "accountId": "cx-default"
+            },
+            "display": {
+              "kind": "codexAccount",
+              "accountId": null
+            },
+            "autoQueryMinutes": null
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "deepseek",
+        "name": "deepseek",
+        "settingsConfig": {
+          "auth": {
+            "OPENAI_API_KEY": "sk-test"
+          },
+          "config": "base_url = \"https://api.deepseek.com\""
+        },
+        "meta": {}
+      },
+      "sources": {
+        "codex": {
+          "signedOut": null,
+          "signedIn": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "relay",
+        "name": "relay",
+        "settingsConfig": {
+          "config": {
+            "model": {
+              "name": "Gemini 3.1 Pro (High)"
+            }
+          },
+          "env": {
+            "GEMINI_API_KEY": "k",
+            "GOOGLE_GEMINI_BASE_URL": "https://relay.example.com"
+          },
+          "gateway": {
+            "defaultModel": "gemini-3.8-flash",
+            "models": [
+              "gemini-3.6-pro",
+              "gemini-3.8-flash"
+            ]
+          }
+        },
+        "meta": {}
+      },
+      "sources": {
+        "agy": {
+          "signedOut": null,
+          "signedIn": null,
+          "signedOutNoAgySwitch": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "relay",
+        "name": "relay",
+        "settingsConfig": {
+          "config": {
+            "model": {
+              "name": "Gemini 3.1 Pro (High)"
+            }
+          },
+          "env": {
+            "GEMINI_API_KEY": "k",
+            "GOOGLE_GEMINI_BASE_URL": "https://relay.example.com"
+          }
+        },
+        "meta": {}
+      },
+      "sources": {
+        "agy": {
+          "signedOut": null,
+          "signedIn": null,
+          "signedOutNoAgySwitch": null
+        },
+        "gemini": {
+          "signedOut": null,
+          "signedIn": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "relay",
+        "name": "relay",
+        "settingsConfig": {
+          "env": {
+            "GEMINI_MODEL": "Gemini 3.8 Flash (Low)"
+          }
+        },
+        "meta": {}
+      },
+      "sources": {
+        "agy": {
+          "signedOut": {
+            "key": {
+              "kind": "clientLogin",
+              "app": "agy"
+            },
+            "display": {
+              "kind": "clientLogin"
+            },
+            "autoQueryMinutes": 0
+          },
+          "signedIn": {
+            "key": {
+              "kind": "clientLogin",
+              "app": "agy"
+            },
+            "display": {
+              "kind": "clientLogin"
+            },
+            "autoQueryMinutes": 0
+          },
+          "signedOutNoAgySwitch": {
+            "key": {
+              "kind": "clientLogin",
+              "app": "agy"
+            },
+            "display": {
+              "kind": "clientLogin"
+            },
+            "autoQueryMinutes": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "codex-official",
+        "name": "codex-official",
+        "settingsConfig": {
+          "auth": {},
+          "config": ""
+        },
+        "meta": {
+          "providerType": "codex_oauth",
+          "authBinding": {
+            "accountId": "account-long",
+            "authProvider": "codex_oauth",
+            "source": "managed_account"
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "codex": {
+          "signedOut": {
+            "key": {
+              "kind": "account",
+              "service": "codex",
+              "accountId": "account-long"
+            },
+            "display": {
+              "kind": "codexAccount",
+              "accountId": "account-long"
+            },
+            "autoQueryMinutes": 5
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "codex",
+              "accountId": "account-long"
+            },
+            "display": {
+              "kind": "codexAccount",
+              "accountId": "account-long"
+            },
+            "autoQueryMinutes": 5
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "managed-official",
+        "name": "managed-official",
+        "settingsConfig": {
+          "auth": {},
+          "config": ""
+        },
+        "meta": {
+          "providerType": "codex_oauth",
+          "authBinding": {
+            "accountId": "account-long",
+            "authProvider": "codex_oauth",
+            "source": "managed_account"
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "codex": {
+          "signedOut": {
+            "key": {
+              "kind": "account",
+              "service": "codex",
+              "accountId": "account-long"
+            },
+            "display": {
+              "kind": "codexAccount",
+              "accountId": "account-long"
+            },
+            "autoQueryMinutes": 5
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "codex",
+              "accountId": "account-long"
+            },
+            "display": {
+              "kind": "codexAccount",
+              "accountId": "account-long"
+            },
+            "autoQueryMinutes": 5
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "managed-official",
+        "name": "managed-official",
+        "settingsConfig": {
+          "auth": {},
+          "config": ""
+        },
+        "meta": {
+          "providerType": "codex_oauth",
+          "authBinding": {
+            "accountId": "account-long",
+            "authProvider": "codex_oauth",
+            "source": "managed_account"
+          },
+          "usage_script": {
+            "enabled": false,
+            "language": "javascript",
+            "code": "",
+            "templateType": "official_subscription",
+            "autoQueryInterval": 12
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "codex": {
+          "signedOut": null,
+          "signedIn": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "managed-official",
+        "name": "managed-official",
+        "settingsConfig": {
+          "auth": {},
+          "config": ""
+        },
+        "meta": {
+          "providerType": "codex_oauth",
+          "authBinding": {
+            "accountId": "account-long",
+            "authProvider": "codex_oauth",
+            "source": "managed_account"
+          },
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "templateType": "official_subscription",
+            "autoQueryInterval": 12
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "codex": {
+          "signedOut": {
+            "key": {
+              "kind": "account",
+              "service": "codex",
+              "accountId": "account-long"
+            },
+            "display": {
+              "kind": "codexAccount",
+              "accountId": "account-long"
+            },
+            "autoQueryMinutes": 12
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "codex",
+              "accountId": "account-long"
+            },
+            "display": {
+              "kind": "codexAccount",
+              "accountId": "account-long"
+            },
+            "autoQueryMinutes": 12
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "managed-official",
+        "name": "managed-official",
+        "settingsConfig": {
+          "auth": {},
+          "config": ""
+        },
+        "meta": {
+          "providerType": "codex_oauth",
+          "authBinding": {
+            "accountId": "account-long",
+            "authProvider": "codex_oauth",
+            "source": "managed_account"
+          },
+          "usage_script": {
+            "enabled": false,
+            "language": "javascript",
+            "code": ""
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "codex": {
+          "signedOut": null,
+          "signedIn": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "managed-official",
+        "name": "managed-official",
+        "settingsConfig": {
+          "auth": {},
+          "config": ""
+        },
+        "meta": {
+          "authBinding": {
+            "accountId": "account-long",
+            "authProvider": "codex_oauth",
+            "source": "managed_account"
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "codex": {
+          "signedOut": {
+            "key": {
+              "kind": "account",
+              "service": "codex",
+              "accountId": "account-long"
+            },
+            "display": {
+              "kind": "codexAccount",
+              "accountId": "account-long"
+            },
+            "autoQueryMinutes": 5
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "codex",
+              "accountId": "account-long"
+            },
+            "display": {
+              "kind": "codexAccount",
+              "accountId": "account-long"
+            },
+            "autoQueryMinutes": 5
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "managed-official",
+        "name": "managed-official",
+        "settingsConfig": {
+          "env": {
+            "ANTHROPIC_BASE_URL": "https://chatgpt.com/backend-api/codex"
+          }
+        },
+        "meta": {
+          "providerType": "codex_oauth",
+          "authBinding": {
+            "accountId": "account-long",
+            "authProvider": "codex_oauth",
+            "source": "managed_account"
+          }
+        },
+        "category": "third_party"
+      },
+      "sources": {
+        "claude": {
+          "signedOut": {
+            "key": {
+              "kind": "account",
+              "service": "codex",
+              "accountId": "account-long"
+            },
+            "display": {
+              "kind": "codexAccount",
+              "accountId": "account-long"
+            },
+            "autoQueryMinutes": null
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "codex",
+              "accountId": "account-long"
+            },
+            "display": {
+              "kind": "codexAccount",
+              "accountId": "account-long"
+            },
+            "autoQueryMinutes": null
+          }
+        },
+        "claude-desktop": {
+          "signedOut": {
+            "key": {
+              "kind": "account",
+              "service": "codex",
+              "accountId": "account-long"
+            },
+            "display": {
+              "kind": "codexAccount",
+              "accountId": "account-long"
+            },
+            "autoQueryMinutes": null
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "codex",
+              "accountId": "account-long"
+            },
+            "display": {
+              "kind": "codexAccount",
+              "accountId": "account-long"
+            },
+            "autoQueryMinutes": null
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "agy-official",
+        "name": "agy-official",
+        "settingsConfig": {
+          "config": {}
+        },
+        "meta": {
+          "authBinding": {
+            "accountId": "agy-other",
+            "authProvider": "agy_oauth",
+            "source": "managed_account"
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "agy": {
+          "signedOut": {
+            "key": {
+              "kind": "account",
+              "service": "agy",
+              "accountId": "agy-other"
+            },
+            "display": {
+              "kind": "agyAccount",
+              "accountId": "agy-other"
+            },
+            "autoQueryMinutes": 0
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "agy",
+              "accountId": "agy-other"
+            },
+            "display": {
+              "kind": "agyAccount",
+              "accountId": "agy-other"
+            },
+            "autoQueryMinutes": 0
+          },
+          "signedOutNoAgySwitch": {
+            "key": {
+              "kind": "clientLogin",
+              "app": "agy"
+            },
+            "display": {
+              "kind": "clientLogin"
+            },
+            "autoQueryMinutes": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "managed-official",
+        "name": "managed-official",
+        "settingsConfig": {
+          "auth": {},
+          "config": ""
+        },
+        "meta": {
+          "providerType": "codex_oauth",
+          "authBinding": {
+            "accountId": "deleted-account",
+            "authProvider": "codex_oauth",
+            "source": "managed_account"
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "codex": {
+          "signedOut": {
+            "key": {
+              "kind": "account",
+              "service": "codex",
+              "accountId": "deleted-account"
+            },
+            "display": {
+              "kind": "codexAccount",
+              "accountId": "deleted-account"
+            },
+            "autoQueryMinutes": 5
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "codex",
+              "accountId": "deleted-account"
+            },
+            "display": {
+              "kind": "codexAccount",
+              "accountId": "deleted-account"
+            },
+            "autoQueryMinutes": 5
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "managed-official",
+        "name": "managed-official",
+        "settingsConfig": {
+          "env": {
+            "ANTHROPIC_BASE_URL": "https://chatgpt.com/backend-api/codex"
+          }
+        },
+        "meta": {
+          "providerType": "codex_oauth",
+          "authBinding": {
+            "accountId": "deleted-account",
+            "authProvider": "codex_oauth",
+            "source": "managed_account"
+          }
+        },
+        "category": "third_party"
+      },
+      "sources": {
+        "claude": {
+          "signedOut": {
+            "key": {
+              "kind": "account",
+              "service": "codex",
+              "accountId": "deleted-account"
+            },
+            "display": {
+              "kind": "codexAccount",
+              "accountId": "deleted-account"
+            },
+            "autoQueryMinutes": null
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "codex",
+              "accountId": "deleted-account"
+            },
+            "display": {
+              "kind": "codexAccount",
+              "accountId": "deleted-account"
+            },
+            "autoQueryMinutes": null
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "official",
+        "name": "official",
+        "settingsConfig": {
+          "config": {}
+        },
+        "meta": {
+          "authBinding": {
+            "accountId": "sub-b",
+            "authProvider": "agy_oauth",
+            "source": "managed_account"
+          },
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "templateType": "official_subscription"
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "agy": {
+          "signedOut": {
+            "key": {
+              "kind": "account",
+              "service": "agy",
+              "accountId": "sub-b"
+            },
+            "display": {
+              "kind": "agyAccount",
+              "accountId": "sub-b"
+            },
+            "autoQueryMinutes": 0
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "agy",
+              "accountId": "sub-b"
+            },
+            "display": {
+              "kind": "agyAccount",
+              "accountId": "sub-b"
+            },
+            "autoQueryMinutes": 0
+          },
+          "signedOutNoAgySwitch": {
+            "key": {
+              "kind": "clientLogin",
+              "app": "agy"
+            },
+            "display": {
+              "kind": "clientLogin"
+            },
+            "autoQueryMinutes": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "claude-work",
+        "name": "claude-work",
+        "settingsConfig": {
+          "env": {}
+        },
+        "meta": {
+          "authBinding": {
+            "accountId": "work:org",
+            "authProvider": "claude_official",
+            "source": "managed_account"
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "claude": {
+          "signedOut": {
+            "key": {
+              "kind": "account",
+              "service": "claude",
+              "accountId": "work:org"
+            },
+            "display": {
+              "kind": "claudeAccount",
+              "accountId": "work:org"
+            },
+            "autoQueryMinutes": 5
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "claude",
+              "accountId": "work:org"
+            },
+            "display": {
+              "kind": "claudeAccount",
+              "accountId": "work:org"
+            },
+            "autoQueryMinutes": 5
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "claude-work",
+        "name": "claude-work",
+        "settingsConfig": {
+          "env": {}
+        },
+        "meta": {
+          "authBinding": {
+            "accountId": "work:org",
+            "authProvider": "claude_official",
+            "source": "managed_account"
+          },
+          "usage_script": {
+            "enabled": false,
+            "language": "javascript",
+            "code": "",
+            "templateType": "official_subscription"
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "claude": {
+          "signedOut": null,
+          "signedIn": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "grokbuild-official",
+        "name": "grokbuild-official",
+        "settingsConfig": {
+          "config": ""
+        },
+        "meta": {
+          "authBinding": {
+            "accountId": "xai-1",
+            "authProvider": "xai_oauth",
+            "source": "managed_account"
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "grokbuild": {
+          "signedOut": {
+            "key": {
+              "kind": "account",
+              "service": "xai",
+              "accountId": "xai-1"
+            },
+            "display": {
+              "kind": "xaiAccount",
+              "accountId": "xai-1"
+            },
+            "autoQueryMinutes": 5
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "xai",
+              "accountId": "xai-1"
+            },
+            "display": {
+              "kind": "xaiAccount",
+              "accountId": "xai-1"
+            },
+            "autoQueryMinutes": 5
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "grokbuild-official",
+        "name": "grokbuild-official",
+        "settingsConfig": {
+          "config": ""
+        },
+        "meta": {
+          "authBinding": {
+            "accountId": "xai-1",
+            "authProvider": "xai_oauth",
+            "source": "managed_account"
+          },
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "templateType": "official_subscription",
+            "autoQueryInterval": 15
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "grokbuild": {
+          "signedOut": {
+            "key": {
+              "kind": "account",
+              "service": "xai",
+              "accountId": "xai-1"
+            },
+            "display": {
+              "kind": "xaiAccount",
+              "accountId": "xai-1"
+            },
+            "autoQueryMinutes": 15
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "xai",
+              "accountId": "xai-1"
+            },
+            "display": {
+              "kind": "xaiAccount",
+              "accountId": "xai-1"
+            },
+            "autoQueryMinutes": 15
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "grokbuild-official",
+        "name": "grokbuild-official",
+        "settingsConfig": {
+          "config": ""
+        },
+        "meta": {
+          "authBinding": {
+            "accountId": "xai-1",
+            "authProvider": "xai_oauth",
+            "source": "managed_account"
+          },
+          "usage_script": {
+            "enabled": false,
+            "language": "javascript",
+            "code": "",
+            "templateType": "official_subscription"
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "grokbuild": {
+          "signedOut": null,
+          "signedIn": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "grokbuild-official",
+        "name": "grokbuild-official",
+        "settingsConfig": {
+          "config": ""
+        },
+        "meta": {
+          "authBinding": {
+            "accountId": "xai-1",
+            "authProvider": "xai_oauth",
+            "source": "managed_account"
+          },
+          "usage_script": {
+            "enabled": false,
+            "language": "javascript",
+            "code": ""
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "grokbuild": {
+          "signedOut": null,
+          "signedIn": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "claude-official",
+        "name": "claude-official",
+        "settingsConfig": {
+          "env": {}
+        },
+        "meta": {
+          "usage_script": {
+            "enabled": false,
+            "language": "javascript",
+            "code": "",
+            "templateType": "official_subscription"
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "claude": {
+          "signedOut": null,
+          "signedIn": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "copilot-proxy",
+        "name": "copilot-proxy",
+        "settingsConfig": {},
+        "meta": {
+          "providerType": "github_copilot"
+        }
+      },
+      "sources": {
+        "claude": {
+          "signedOut": {
+            "key": {
+              "kind": "provider",
+              "app": "claude",
+              "providerId": "copilot-proxy"
+            },
+            "display": {
+              "kind": "copilot",
+              "accountId": null
+            },
+            "autoQueryMinutes": null
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "copilot",
+              "accountId": "gh-default"
+            },
+            "display": {
+              "kind": "copilot",
+              "accountId": null
+            },
+            "autoQueryMinutes": null
+          }
+        },
+        "codex": {
+          "signedOut": {
+            "key": {
+              "kind": "provider",
+              "app": "codex",
+              "providerId": "copilot-proxy"
+            },
+            "display": {
+              "kind": "copilot",
+              "accountId": null
+            },
+            "autoQueryMinutes": null
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "copilot",
+              "accountId": "gh-default"
+            },
+            "display": {
+              "kind": "copilot",
+              "accountId": null
+            },
+            "autoQueryMinutes": null
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "copilot-proxy-bound",
+        "name": "copilot-proxy-bound",
+        "settingsConfig": {},
+        "meta": {
+          "providerType": "github_copilot",
+          "authBinding": {
+            "source": "managed_account",
+            "authProvider": "github_copilot",
+            "accountId": "gh-1"
+          }
+        }
+      },
+      "sources": {
+        "claude": {
+          "signedOut": {
+            "key": {
+              "kind": "account",
+              "service": "copilot",
+              "accountId": "gh-1"
+            },
+            "display": {
+              "kind": "copilot",
+              "accountId": "gh-1"
+            },
+            "autoQueryMinutes": null
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "copilot",
+              "accountId": "gh-1"
+            },
+            "display": {
+              "kind": "copilot",
+              "accountId": "gh-1"
+            },
+            "autoQueryMinutes": null
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "copilot-cli-bound",
+        "name": "copilot-cli-bound",
+        "settingsConfig": {
+          "env": {
+            "COPILOT_MODEL": "gpt-5"
+          }
+        },
+        "meta": {
+          "authBinding": {
+            "source": "managed_account",
+            "authProvider": "github_copilot",
+            "accountId": "gh-1"
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "copilot": {
+          "signedOut": {
+            "key": {
+              "kind": "account",
+              "service": "copilot",
+              "accountId": "gh-1"
+            },
+            "display": {
+              "kind": "copilotCli"
+            },
+            "autoQueryMinutes": null
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "copilot",
+              "accountId": "gh-1"
+            },
+            "display": {
+              "kind": "copilotCli"
+            },
+            "autoQueryMinutes": null
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "copilot-cli-unbound",
+        "name": "copilot-cli-unbound",
+        "settingsConfig": {
+          "env": {
+            "COPILOT_MODEL": "gpt-5"
+          }
+        },
+        "meta": {
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "templateType": "custom"
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "copilot": {
+          "signedOut": {
+            "key": null,
+            "display": {
+              "kind": "copilotCli"
+            },
+            "autoQueryMinutes": null
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "copilot",
+              "accountId": "gh-cli"
+            },
+            "display": {
+              "kind": "copilotCli"
+            },
+            "autoQueryMinutes": null
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "xai-oauth",
+        "name": "xai-oauth",
+        "settingsConfig": {
+          "env": {
+            "ANTHROPIC_BASE_URL": "https://relay.example"
+          }
+        },
+        "meta": {
+          "providerType": "xai_oauth",
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "templateType": "official_subscription"
+          }
+        },
+        "category": "third_party"
+      },
+      "sources": {
+        "claude": {
+          "signedOut": {
+            "key": {
+              "kind": "provider",
+              "app": "claude",
+              "providerId": "xai-oauth"
+            },
+            "display": {
+              "kind": "xaiAccount",
+              "accountId": null
+            },
+            "autoQueryMinutes": null
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "xai",
+              "accountId": "xai-default"
+            },
+            "display": {
+              "kind": "xaiAccount",
+              "accountId": null
+            },
+            "autoQueryMinutes": null
+          }
+        },
+        "codex": {
+          "signedOut": {
+            "key": {
+              "kind": "provider",
+              "app": "codex",
+              "providerId": "xai-oauth"
+            },
+            "display": {
+              "kind": "xaiAccount",
+              "accountId": null
+            },
+            "autoQueryMinutes": null
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "xai",
+              "accountId": "xai-default"
+            },
+            "display": {
+              "kind": "xaiAccount",
+              "accountId": null
+            },
+            "autoQueryMinutes": null
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "xai-oauth-no-usage",
+        "name": "xai-oauth-no-usage",
+        "settingsConfig": {
+          "env": {
+            "ANTHROPIC_BASE_URL": "https://relay.example"
+          }
+        },
+        "meta": {
+          "providerType": "xai_oauth"
+        },
+        "category": "third_party"
+      },
+      "sources": {
+        "claude": {
+          "signedOut": {
+            "key": null,
+            "display": {
+              "kind": "xaiAccount",
+              "accountId": null
+            },
+            "autoQueryMinutes": null
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "xai",
+              "accountId": "xai-default"
+            },
+            "display": {
+              "kind": "xaiAccount",
+              "accountId": null
+            },
+            "autoQueryMinutes": null
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "codex-oauth-with-template",
+        "name": "codex-oauth-with-template",
+        "settingsConfig": {
+          "env": {
+            "ANTHROPIC_BASE_URL": "https://relay.example"
+          }
+        },
+        "meta": {
+          "providerType": "codex_oauth",
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "templateType": "official_subscription"
+          }
+        },
+        "category": "third_party"
+      },
+      "sources": {
+        "claude": {
+          "signedOut": {
+            "key": {
+              "kind": "provider",
+              "app": "claude",
+              "providerId": "codex-oauth-with-template"
+            },
+            "display": {
+              "kind": "codexAccount",
+              "accountId": null
+            },
+            "autoQueryMinutes": null
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "codex",
+              "accountId": "cx-default"
+            },
+            "display": {
+              "kind": "codexAccount",
+              "accountId": null
+            },
+            "autoQueryMinutes": null
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "workbuddy-official",
+        "name": "workbuddy-official",
+        "settingsConfig": {},
+        "meta": {
+          "authBinding": {
+            "source": "managed_account",
+            "authProvider": "workbuddy_account",
+            "accountId": "wb-1"
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "workbuddy": {
+          "signedOut": {
+            "key": {
+              "kind": "account",
+              "service": "workbuddy",
+              "accountId": "wb-1"
+            },
+            "display": {
+              "kind": "workbuddy"
+            },
+            "autoQueryMinutes": null
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "workbuddy",
+              "accountId": "wb-1"
+            },
+            "display": {
+              "kind": "workbuddy"
+            },
+            "autoQueryMinutes": null
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "codebuddy-official",
+        "name": "codebuddy-official",
+        "settingsConfig": {},
+        "meta": {
+          "authBinding": {
+            "source": "managed_account",
+            "authProvider": "codebuddy_oauth",
+            "accountId": "cb-1"
+          }
+        },
+        "category": "official"
+      },
+      "sources": {
+        "codebuddy": {
+          "signedOut": {
+            "key": {
+              "kind": "account",
+              "service": "codebuddy",
+              "accountId": "cb-1"
+            },
+            "display": {
+              "kind": "codebuddy",
+              "accountId": "cb-1"
+            },
+            "autoQueryMinutes": null
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "codebuddy",
+              "accountId": "cb-1"
+            },
+            "display": {
+              "kind": "codebuddy",
+              "accountId": "cb-1"
+            },
+            "autoQueryMinutes": null
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "relay-balance",
+        "name": "relay-balance",
+        "settingsConfig": {
+          "env": {
+            "ANTHROPIC_BASE_URL": "https://relay.example"
+          }
+        },
+        "meta": {
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "templateType": "balance",
+            "autoQueryInterval": 30
+          }
+        },
+        "category": "third_party"
+      },
+      "sources": {
+        "claude": {
+          "signedOut": {
+            "key": {
+              "kind": "provider",
+              "app": "claude",
+              "providerId": "relay-balance"
+            },
+            "display": {
+              "kind": "script",
+              "multiPlan": true
+            },
+            "autoQueryMinutes": 30
+          },
+          "signedIn": {
+            "key": {
+              "kind": "provider",
+              "app": "claude",
+              "providerId": "relay-balance"
+            },
+            "display": {
+              "kind": "script",
+              "multiPlan": true
+            },
+            "autoQueryMinutes": 30
+          }
+        }
+      }
+    }
+  ]
+}

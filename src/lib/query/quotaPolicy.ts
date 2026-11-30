@@ -1,4 +1,5 @@
 import {
+  hashKey,
   useQuery,
   type QueryKey,
   type UseQueryOptions,
@@ -36,27 +37,39 @@ export function useQuotaPolicy(): QuotaPolicy {
   return { autoAllowed: !isPending && !manualOnly, manualOnly };
 }
 
-/** 正在进行的手动刷新（↻、「全部刷新」）：这期间发起的额度查询都算用户点的。 */
-let manualRefreshes = 0;
+/**
+ * 正在手动刷新的查询（↻、「全部刷新」），按查询键记：只有这些键的请求算用户点的，同一时间
+ * 别的查询自己发起的请求仍是 `auto`。值是进行中的次数——同一个键可以被几处同时刷新。
+ */
+const manualRefreshes = new Map<string, number>();
 
 /**
- * 用户点的刷新：`run` 里触发的额度查询带 `manual`，后端不用复用窗口里的结果、也不受
- * 「只手动查询额度」限制。直接对 query 调 `fetch()` / `refetch()` 的地方（「全部刷新」）
- * 用它包起来；{@link useQuotaQuery} 返回的 `refetch` 已经包好了。
+ * 用户点的刷新：`run` 期间 `queryKeys` 这些查询发的请求带 `manual`，后端不用复用窗口里的
+ * 结果、也不受「只手动查询额度」限制。直接对 query 调 `fetch()` / `refetch()` 的地方
+ * （「全部刷新」）把它刷新的键都传进来；{@link useQuotaQuery} 返回的 `refetch` 已经包好了。
+ * `run` 抛错、被取消都会清掉标记。
  */
 export async function refreshQuotaManually<T>(
+  queryKeys: readonly QueryKey[],
   run: () => Promise<T>,
 ): Promise<T> {
-  manualRefreshes += 1;
+  const hashes = queryKeys.map((queryKey) => hashKey(queryKey));
+  for (const hash of hashes) {
+    manualRefreshes.set(hash, (manualRefreshes.get(hash) ?? 0) + 1);
+  }
   try {
     return await run();
   } finally {
-    manualRefreshes -= 1;
+    for (const hash of hashes) {
+      const left = (manualRefreshes.get(hash) ?? 1) - 1;
+      if (left > 0) manualRefreshes.set(hash, left);
+      else manualRefreshes.delete(hash);
+    }
   }
 }
 
-function currentTrigger(): QuotaTrigger {
-  return manualRefreshes > 0 ? "manual" : "auto";
+function triggerFor(queryKey: QueryKey): QuotaTrigger {
+  return manualRefreshes.has(hashKey(queryKey)) ? "manual" : "auto";
 }
 
 export type QuotaQueryOptions<TData> = Omit<
@@ -86,7 +99,7 @@ export function useQuotaQuery<TData>(
   const { queryFn, enabled, ...rest } = options;
   const query = useQuery<TData, Error, TData, QueryKey>({
     ...rest,
-    queryFn: () => queryFn(currentTrigger()),
+    queryFn: () => queryFn(triggerFor(rest.queryKey)),
     enabled: policy.autoAllowed ? enabled : false,
     ...(policy.autoAllowed
       ? {}
@@ -97,7 +110,7 @@ export function useQuotaQuery<TData>(
         }),
   });
   const refetch: typeof query.refetch = (refetchOptions) =>
-    refreshQuotaManually(() => query.refetch(refetchOptions));
+    refreshQuotaManually([rest.queryKey], () => query.refetch(refetchOptions));
   return {
     ...query,
     refetch,

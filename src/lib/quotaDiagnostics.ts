@@ -1,9 +1,22 @@
 import type { QuotaEntrySummary, QuotaSourceKey } from "@/lib/api/subscription";
 
-/** 账号 id、供应商 id 只留前后各 4 位；太短的留不出两头，只留开头两位。 */
+/**
+ * 账号 id、供应商 id 打码：
+ * - 邮箱形（带 `@`）的本地部分只留首字符，域名只留顶级域：`a***@***.com`；
+ * - 其余 16 位及以上留前后各 4 位，12–15 位留前后各 2 位，更短的只留开头 2 位
+ *   （两位以内的整个不露）。
+ */
 export function maskQuotaId(id: string): string {
-  if (id.length >= 12) return `${id.slice(0, 4)}…${id.slice(-4)}`;
-  return id.length >= 4 ? `${id.slice(0, 2)}…` : "…";
+  const at = id.lastIndexOf("@");
+  if (at >= 0) {
+    const domain = id.slice(at + 1);
+    const dot = domain.lastIndexOf(".");
+    const topLevel = dot >= 0 ? domain.slice(dot) : "";
+    return `${id.slice(0, Math.min(at, 1))}***@***${topLevel}`;
+  }
+  if (id.length >= 16) return `${id.slice(0, 4)}…${id.slice(-4)}`;
+  if (id.length >= 12) return `${id.slice(0, 2)}…${id.slice(-2)}`;
+  return id.length > 2 ? `${id.slice(0, 2)}…` : "…";
 }
 
 function describeKey(key: QuotaSourceKey): string {

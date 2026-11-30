@@ -1,4 +1,4 @@
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::app_config::AppType;
 use crate::commands::agy_account::{AgyAccountState, LoginSurface};
@@ -854,11 +854,18 @@ pub async fn auth_set_default_account(
                 .map_err(|e| e.to_string())
         }
         // 切 agy 的全局登录（写钥匙串）
-        AUTH_PROVIDER_AGY_OAUTH => agy_state
-            .0
-            .switch_to(&account_id)
-            .await
-            .map_err(|e| e.to_string()),
+        AUTH_PROVIDER_AGY_OAUTH => {
+            let switched = agy_state
+                .0
+                .switch_to(&account_id)
+                .await
+                .map_err(|e| e.to_string());
+            // 客户端登录键下那份额度是上一个号的
+            if let (Ok(()), Some(app_state)) = (&switched, app.try_state::<AppState>()) {
+                quota::forget_client_login(&app_state.quota_store, &AppType::Agy);
+            }
+            switched
+        }
         // 还原这个账号的那组凭据文件（要求 WorkBuddy 已退出）
         AUTH_PROVIDER_WORKBUDDY_ACCOUNT => {
             run_workbuddy(&workbuddy_state.0, move |manager| {

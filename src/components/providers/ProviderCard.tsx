@@ -16,7 +16,10 @@ import { claudePlanLabel } from "@/lib/claudePlan";
 import { useClaudeDefaultPlan } from "@/lib/query/subscription";
 import { useQuotaPlan } from "@/lib/query/accountPlans";
 import UsageFooter from "@/components/UsageFooter";
-import { useProviderQuotaSource } from "@/lib/query/quotaSource";
+import {
+  useProviderQuotaSource,
+  useQuotaSourcePending,
+} from "@/lib/query/quotaSource";
 import { ProviderQuotaFooter } from "@/components/quota/ProviderQuotaFooter";
 import { quotaCardPlanQuery } from "@/components/quota/quotaRegistry";
 import { PROVIDER_TYPES } from "@/config/constants";
@@ -34,6 +37,7 @@ import {
   resolveManagedAccountId,
 } from "@/lib/authBinding";
 import {
+  isCopilotProxyCard,
   isOfficialAccount,
   resolveCodexOfficialIdentity,
   supportsConnectivityCheck,
@@ -263,6 +267,7 @@ export function ProviderCard({
   // 额度属于谁、按哪种方式展示都由后端解析好下发；怎么查、怎么画、套餐读哪份缓存在额度登记表里。
   // 还没查到时为 null：先不画额度区，不猜。
   const quotaSource = useProviderQuotaSource(appId, provider.id);
+  const quotaSourcePending = useQuotaSourcePending(appId, provider.id);
   const quotaDisplay = quotaSource?.display ?? null;
 
   const isOfficial = isOfficialProvider(provider, appId);
@@ -297,10 +302,12 @@ export function ProviderCard({
     : null;
 
   const isCopilotCliOfficial = appId === "copilot" && isOfficial;
-  const isCopilot =
-    appId !== "copilot" &&
-    (provider.meta?.providerType === PROVIDER_TYPES.GITHUB_COPILOT ||
-      quotaDisplay?.kind === "copilot");
+  // 来源还没返回（或一直查不到）时先按卡自身的信息认，副标题和用量入口不跟着卡住
+  const isCopilot = isCopilotProxyCard(
+    appId,
+    provider,
+    quotaSourcePending ? undefined : quotaSource,
+  );
   // Copilot 反代卡和 Codex OAuth 卡同一套写法：副标题（官网地址的位置）写绑定的
   // GitHub 账号，未绑定时回落授权中心的默认账号；账号读不到就保留原来的网址。
   const copilotAccountId = isCopilot

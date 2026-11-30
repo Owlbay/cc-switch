@@ -4,6 +4,11 @@
 //! intended change, regenerate with
 //! `CC_SWITCH_UPDATE_GOLDEN=1 cargo test backend_constants_match_shared_fixture`
 //! and update the frontend copy.
+//!
+//! `tests/config/quotaSources.json` is generated the same way by
+//! `quota_sources_match_shared_fixture`: provider cards and the quota source the
+//! real `quota::resolve` gives each of them. Frontend card tests read their
+//! quota sources from it instead of re-implementing the backend's rules.
 use crate::app_config::AppType;
 use serde_json::{json, Map, Value};
 
@@ -163,6 +168,103 @@ const APP_ORDER_SAMPLES: &[&[&str]] = &[
     ],
 ];
 
+/// 额度相关的枚举，前端各手抄了一份联合类型（`src/lib/api/subscription.ts`、
+/// `src/types/subscription.ts`）并按展示方式、账号服务登记额度。每个函数里的 `match` 没有
+/// `_` 分支：新增变体时这里编译不过，把它加进列表、重新生成夹具，前端的测试就会要求补上。
+mod quota_enums {
+    use crate::services::quota::{QuotaAccountService, QuotaDisplay, QuotaFailureKind, QuotaShape};
+    use serde_json::{json, Value};
+
+    fn account_services() -> Vec<QuotaAccountService> {
+        use QuotaAccountService::*;
+        let all = vec![Codex, Claude, Xai, Agy, Copilot, Kimi, Codebuddy, Workbuddy];
+        for service in &all {
+            match service {
+                Codex | Claude | Xai | Agy | Copilot | Kimi | Codebuddy | Workbuddy => {}
+            }
+        }
+        all
+    }
+
+    fn failure_kinds() -> Vec<QuotaFailureKind> {
+        use QuotaFailureKind::*;
+        let all = vec![
+            LoginExpired,
+            TokenRefreshPending,
+            NoCredentials,
+            ConfigError,
+            Transient,
+            Unavailable,
+        ];
+        for kind in &all {
+            match kind {
+                LoginExpired | TokenRefreshPending | NoCredentials | ConfigError | Transient
+                | Unavailable => {}
+            }
+        }
+        all
+    }
+
+    fn shapes() -> Vec<QuotaShape> {
+        use QuotaShape::*;
+        let all = vec![Subscription, Script, Codebuddy, Workbuddy];
+        for shape in &all {
+            match shape {
+                Subscription | Script | Codebuddy | Workbuddy => {}
+            }
+        }
+        all
+    }
+
+    fn displays() -> Vec<QuotaDisplay> {
+        use QuotaDisplay::*;
+        let id = || "a".to_string();
+        let all = vec![
+            CopilotCli,
+            Copilot { account_id: None },
+            CodexAccount { account_id: None },
+            XaiAccount { account_id: None },
+            Workbuddy,
+            Codebuddy { account_id: None },
+            Kimi { account_id: id() },
+            ClaudeAccount { account_id: id() },
+            AgyAccount { account_id: id() },
+            ClientLogin,
+            Script { multi_plan: false },
+        ];
+        for display in &all {
+            match display {
+                CopilotCli
+                | Copilot { .. }
+                | CodexAccount { .. }
+                | XaiAccount { .. }
+                | Workbuddy
+                | Codebuddy { .. }
+                | Kimi { .. }
+                | ClaudeAccount { .. }
+                | AgyAccount { .. }
+                | ClientLogin
+                | Script { .. } => {}
+            }
+        }
+        all
+    }
+
+    /// 各枚举序列化给前端的全部取值。
+    pub(super) fn fixture() -> Value {
+        let display_kinds: Vec<Value> = displays()
+            .iter()
+            .map(|display| serde_json::to_value(display).unwrap()["kind"].clone())
+            .collect();
+        json!({
+            "displayKinds": display_kinds,
+            "accountServices": account_services(),
+            "failureKinds": failure_kinds(),
+            "shapes": shapes(),
+        })
+    }
+}
+
 #[test]
 fn backend_constants_match_shared_fixture() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -255,6 +357,7 @@ fn backend_constants_match_shared_fixture() {
         "userAgentValid": user_agent,
         "providerNeedsRouting": routing,
         "appOrder": app_order,
+        "quotaEnums": quota_enums::fixture(),
     });
     let expected = serde_json::to_string_pretty(&constants).unwrap() + "\n";
     if std::env::var_os("CC_SWITCH_UPDATE_GOLDEN").is_some() {
@@ -265,4 +368,478 @@ fn backend_constants_match_shared_fixture() {
         actual, expected,
         "tests/config/backendConstants.json is out of date; after an intended change, regenerate it with CC_SWITCH_UPDATE_GOLDEN=1 and update the frontend copy"
     );
+}
+
+/// 供应商卡片 → 后端解析出的额度来源，前端卡片测试用的夹具。
+mod quota_sources {
+    use crate::app_config::AppType;
+    use crate::provider::Provider;
+    use crate::services::quota::{self, QuotaRuntime};
+    use serde_json::{json, Map, Value};
+    use std::str::FromStr;
+
+    /// 一张夹具卡：在哪些应用下解析，以及卡片本身（前端测试里的卡和它在来源解析读的那些
+    /// 字段上一致：id、category、settingsConfig、providerType、绑定账号、用量开关与模板）。
+    fn card(
+        apps: &[&'static str],
+        id: &str,
+        category: Option<&str>,
+        settings: Value,
+        meta: Value,
+    ) -> (Vec<&'static str>, Value) {
+        let mut provider = json!({"id": id, "name": id, "settingsConfig": settings, "meta": meta});
+        if let Some(category) = category {
+            provider["category"] = json!(category);
+        }
+        (apps.to_vec(), provider)
+    }
+
+    fn binding(auth_provider: &str, account_id: &str) -> Value {
+        json!({"source": "managed_account", "authProvider": auth_provider, "accountId": account_id})
+    }
+
+    fn script(enabled: bool, template: &str) -> Value {
+        json!({"enabled": enabled, "language": "javascript", "code": "", "templateType": template})
+    }
+
+    /// 授权中心的状态：(夹具里的名字, 状态, 只在 Antigravity 下解析)。
+    fn runtimes() -> Vec<(&'static str, QuotaRuntime, bool)> {
+        let signed_out = |agy_can_switch| QuotaRuntime {
+            codex_default_account: None,
+            copilot_default_account: None,
+            xai_default_account: None,
+            copilot_cli_account: None,
+            agy_can_switch,
+        };
+        vec![
+            ("signedOut", signed_out(true), false),
+            (
+                "signedIn",
+                QuotaRuntime {
+                    codex_default_account: Some("cx-default".into()),
+                    copilot_default_account: Some("gh-default".into()),
+                    xai_default_account: Some("xai-default".into()),
+                    copilot_cli_account: Some("gh-cli".into()),
+                    agy_can_switch: true,
+                },
+                false,
+            ),
+            // 不能切 agy 登录的平台：绑了号的 Antigravity 官方卡也读 agy 当前登录
+            ("signedOutNoAgySwitch", signed_out(false), true),
+        ]
+    }
+
+    fn runtime_json(runtime: &QuotaRuntime) -> Value {
+        json!({
+            "codexDefaultAccount": runtime.codex_default_account,
+            "copilotDefaultAccount": runtime.copilot_default_account,
+            "xaiDefaultAccount": runtime.xai_default_account,
+            "copilotCliAccount": runtime.copilot_cli_account,
+            "agyCanSwitch": runtime.agy_can_switch,
+        })
+    }
+
+    /// 夹具卡片表。前端卡片测试用到的每一种卡都要在这里；另有几张覆盖测试里没单独画、
+    /// 但规则上要守住的情形（各账号类型、Copilot 反代、授权中心里定不出账号时的回退）。
+    fn cards() -> Vec<(Vec<&'static str>, Value)> {
+        let relay = || json!({"env": {"ANTHROPIC_BASE_URL": "https://relay.example"}});
+        let codebuddy = crate::codebuddy_config::OFFICIAL_AUTH_PROVIDER;
+        vec![
+            // ── tests/components/ProviderCard.*.test.tsx 里的卡 ──
+            card(
+                &["claude"],
+                "cached-usage-provider",
+                Some("custom"),
+                json!({"env": {"ANTHROPIC_BASE_URL": "https://example.com"}}),
+                json!({"usage_script": {"enabled": false, "language": "javascript", "code": "", "templateType": "custom"}}),
+            ),
+            card(
+                &["claude"],
+                "cached-usage-provider",
+                Some("custom"),
+                json!({"env": {"ANTHROPIC_BASE_URL": "https://example.com"}}),
+                json!({"usage_script": {"enabled": true, "language": "javascript", "code": "", "templateType": "custom"}}),
+            ),
+            card(
+                &["claude"],
+                "cached-usage-provider",
+                Some("custom"),
+                json!({"env": {"ANTHROPIC_BASE_URL": "https://example.com"}}),
+                json!({"usage_script": {"enabled": true, "language": "javascript", "code": "", "templateType": "github_copilot"}}),
+            ),
+            card(
+                &["claude"],
+                "cached-usage-provider",
+                Some("custom"),
+                json!({"env": {"ANTHROPIC_BASE_URL": "https://example.com"}}),
+                json!({"usage_script": {"enabled": true, "language": "javascript", "code": "", "templateType": "official_subscription"}}),
+            ),
+            card(
+                &["claude"],
+                "cached-usage-provider",
+                Some("custom"),
+                json!({"env": {"ANTHROPIC_BASE_URL": "https://example.com"}}),
+                json!({"usage_script": {"enabled": true, "language": "javascript", "code": "", "templateType": "token_plan"}}),
+            ),
+            card(
+                &["agy"],
+                "agy-official",
+                Some("official"),
+                json!({"config": {}}),
+                json!({}),
+            ),
+            card(
+                &["claude"],
+                "cached-usage-provider",
+                Some("official"),
+                json!({"env": {"ANTHROPIC_BASE_URL": "https://example.com"}}),
+                json!({"usage_script": {"enabled": true, "language": "javascript", "code": "", "templateType": "custom"}}),
+            ),
+            card(
+                &["claude"],
+                "cached-usage-provider",
+                Some("official"),
+                json!({"env": {"ANTHROPIC_BASE_URL": "https://example.com"}}),
+                json!({"usage_script": {"enabled": true, "language": "javascript", "code": "", "templateType": "official_subscription"}}),
+            ),
+            card(
+                &["claude"],
+                "claude-official",
+                Some("official"),
+                json!({"env": {}}),
+                json!({"usage_script": {"enabled": true, "language": "javascript", "code": "", "templateType": "official_subscription"}}),
+            ),
+            card(
+                &["codex"],
+                "codex-official",
+                Some("official"),
+                json!({"auth": {}, "config": ""}),
+                json!({}),
+            ),
+            card(
+                &["grokbuild"],
+                "grokbuild-official",
+                Some("official"),
+                json!({"config": ""}),
+                json!({"usage_script": {"enabled": false, "language": "javascript", "code": "", "templateType": "official_subscription"}}),
+            ),
+            card(
+                &["grokbuild"],
+                "grokbuild-official",
+                Some("official"),
+                json!({"config": ""}),
+                json!({"usage_script": {"enabled": true, "language": "javascript", "code": "", "templateType": "official_subscription"}}),
+            ),
+            card(
+                &["codex"],
+                "legacy-api-key",
+                Some("official"),
+                json!({"auth": {"OPENAI_API_KEY": "sk-stored"}, "config": ""}),
+                json!({}),
+            ),
+            card(
+                &["codex"],
+                "legacy-unbound",
+                Some("official"),
+                json!({"auth": {}, "config": ""}),
+                json!({"providerType": "codex_oauth"}),
+            ),
+            card(
+                &["agy"],
+                "official",
+                Some("official"),
+                json!({"config": {}}),
+                json!({"usage_script": {"enabled": false, "language": "javascript", "code": "", "templateType": "official_subscription"}}),
+            ),
+            card(
+                &["agy"],
+                "official",
+                Some("official"),
+                json!({"config": {}}),
+                json!({"usage_script": {"enabled": true, "language": "javascript", "code": "", "templateType": "official_subscription"}}),
+            ),
+            card(
+                &["claude"],
+                "managed-official",
+                Some("third_party"),
+                json!({"env": {"ANTHROPIC_BASE_URL": "https://chatgpt.com/backend-api/codex"}}),
+                json!({"providerType": "codex_oauth"}),
+            ),
+            card(
+                &["codex"],
+                "deepseek",
+                None,
+                json!({"auth": {"OPENAI_API_KEY": "sk-test"}, "config": "base_url = \"https://api.deepseek.com\""}),
+                json!({}),
+            ),
+            card(
+                &["agy"],
+                "relay",
+                None,
+                json!({"config": {"model": {"name": "Gemini 3.1 Pro (High)"}}, "env": {"GEMINI_API_KEY": "k", "GOOGLE_GEMINI_BASE_URL": "https://relay.example.com"}, "gateway": {"defaultModel": "gemini-3.8-flash", "models": ["gemini-3.6-pro", "gemini-3.8-flash"]}}),
+                json!({}),
+            ),
+            card(
+                &["agy", "gemini"],
+                "relay",
+                None,
+                json!({"config": {"model": {"name": "Gemini 3.1 Pro (High)"}}, "env": {"GEMINI_API_KEY": "k", "GOOGLE_GEMINI_BASE_URL": "https://relay.example.com"}}),
+                json!({}),
+            ),
+            card(
+                &["agy"],
+                "relay",
+                None,
+                json!({"env": {"GEMINI_MODEL": "Gemini 3.8 Flash (Low)"}}),
+                json!({}),
+            ),
+            card(
+                &["codex"],
+                "codex-official",
+                Some("official"),
+                json!({"auth": {}, "config": ""}),
+                json!({"providerType": "codex_oauth", "authBinding": {"accountId": "account-long", "authProvider": "codex_oauth", "source": "managed_account"}}),
+            ),
+            card(
+                &["codex"],
+                "managed-official",
+                Some("official"),
+                json!({"auth": {}, "config": ""}),
+                json!({"providerType": "codex_oauth", "authBinding": {"accountId": "account-long", "authProvider": "codex_oauth", "source": "managed_account"}}),
+            ),
+            card(
+                &["codex"],
+                "managed-official",
+                Some("official"),
+                json!({"auth": {}, "config": ""}),
+                json!({"providerType": "codex_oauth", "authBinding": {"accountId": "account-long", "authProvider": "codex_oauth", "source": "managed_account"}, "usage_script": {"enabled": false, "language": "javascript", "code": "", "templateType": "official_subscription", "autoQueryInterval": 12}}),
+            ),
+            card(
+                &["codex"],
+                "managed-official",
+                Some("official"),
+                json!({"auth": {}, "config": ""}),
+                json!({"providerType": "codex_oauth", "authBinding": {"accountId": "account-long", "authProvider": "codex_oauth", "source": "managed_account"}, "usage_script": {"enabled": true, "language": "javascript", "code": "", "templateType": "official_subscription", "autoQueryInterval": 12}}),
+            ),
+            card(
+                &["codex"],
+                "managed-official",
+                Some("official"),
+                json!({"auth": {}, "config": ""}),
+                json!({"providerType": "codex_oauth", "authBinding": {"accountId": "account-long", "authProvider": "codex_oauth", "source": "managed_account"}, "usage_script": {"enabled": false, "language": "javascript", "code": ""}}),
+            ),
+            card(
+                &["codex"],
+                "managed-official",
+                Some("official"),
+                json!({"auth": {}, "config": ""}),
+                json!({"authBinding": {"accountId": "account-long", "authProvider": "codex_oauth", "source": "managed_account"}}),
+            ),
+            card(
+                &["claude", "claude-desktop"],
+                "managed-official",
+                Some("third_party"),
+                json!({"env": {"ANTHROPIC_BASE_URL": "https://chatgpt.com/backend-api/codex"}}),
+                json!({"providerType": "codex_oauth", "authBinding": {"accountId": "account-long", "authProvider": "codex_oauth", "source": "managed_account"}}),
+            ),
+            card(
+                &["agy"],
+                "agy-official",
+                Some("official"),
+                json!({"config": {}}),
+                json!({"authBinding": {"accountId": "agy-other", "authProvider": "agy_oauth", "source": "managed_account"}}),
+            ),
+            card(
+                &["codex"],
+                "managed-official",
+                Some("official"),
+                json!({"auth": {}, "config": ""}),
+                json!({"providerType": "codex_oauth", "authBinding": {"accountId": "deleted-account", "authProvider": "codex_oauth", "source": "managed_account"}}),
+            ),
+            card(
+                &["claude"],
+                "managed-official",
+                Some("third_party"),
+                json!({"env": {"ANTHROPIC_BASE_URL": "https://chatgpt.com/backend-api/codex"}}),
+                json!({"providerType": "codex_oauth", "authBinding": {"accountId": "deleted-account", "authProvider": "codex_oauth", "source": "managed_account"}}),
+            ),
+            card(
+                &["agy"],
+                "official",
+                Some("official"),
+                json!({"config": {}}),
+                json!({"authBinding": {"accountId": "sub-b", "authProvider": "agy_oauth", "source": "managed_account"}, "usage_script": {"enabled": true, "language": "javascript", "code": "", "templateType": "official_subscription"}}),
+            ),
+            card(
+                &["claude"],
+                "claude-work",
+                Some("official"),
+                json!({"env": {}}),
+                json!({"authBinding": {"accountId": "work:org", "authProvider": "claude_official", "source": "managed_account"}}),
+            ),
+            card(
+                &["claude"],
+                "claude-work",
+                Some("official"),
+                json!({"env": {}}),
+                json!({"authBinding": {"accountId": "work:org", "authProvider": "claude_official", "source": "managed_account"}, "usage_script": {"enabled": false, "language": "javascript", "code": "", "templateType": "official_subscription"}}),
+            ),
+            card(
+                &["grokbuild"],
+                "grokbuild-official",
+                Some("official"),
+                json!({"config": ""}),
+                json!({"authBinding": {"accountId": "xai-1", "authProvider": "xai_oauth", "source": "managed_account"}}),
+            ),
+            card(
+                &["grokbuild"],
+                "grokbuild-official",
+                Some("official"),
+                json!({"config": ""}),
+                json!({"authBinding": {"accountId": "xai-1", "authProvider": "xai_oauth", "source": "managed_account"}, "usage_script": {"enabled": true, "language": "javascript", "code": "", "templateType": "official_subscription", "autoQueryInterval": 15}}),
+            ),
+            card(
+                &["grokbuild"],
+                "grokbuild-official",
+                Some("official"),
+                json!({"config": ""}),
+                json!({"authBinding": {"accountId": "xai-1", "authProvider": "xai_oauth", "source": "managed_account"}, "usage_script": {"enabled": false, "language": "javascript", "code": "", "templateType": "official_subscription"}}),
+            ),
+            card(
+                &["grokbuild"],
+                "grokbuild-official",
+                Some("official"),
+                json!({"config": ""}),
+                json!({"authBinding": {"accountId": "xai-1", "authProvider": "xai_oauth", "source": "managed_account"}, "usage_script": {"enabled": false, "language": "javascript", "code": ""}}),
+            ),
+            card(
+                &["claude"],
+                "claude-official",
+                Some("official"),
+                json!({"env": {}}),
+                json!({"usage_script": script(false, "official_subscription")}),
+            ),
+            // ── Copilot 反代卡：恒查，绑了号按绑定的号，没绑跟默认账号 ──
+            card(
+                &["claude", "codex"],
+                "copilot-proxy",
+                None,
+                json!({}),
+                json!({"providerType": "github_copilot"}),
+            ),
+            card(
+                &["claude"],
+                "copilot-proxy-bound",
+                None,
+                json!({}),
+                json!({"providerType": "github_copilot", "authBinding": binding("github_copilot", "gh-1")}),
+            ),
+            // ── Copilot CLI 官方卡：绑了号默认显示，没绑的打开后跟 CLI 当前登录 ──
+            card(
+                &["copilot"],
+                "copilot-cli-bound",
+                Some("official"),
+                json!({"env": {"COPILOT_MODEL": "gpt-5"}}),
+                json!({"authBinding": binding("github_copilot", "gh-1")}),
+            ),
+            card(
+                &["copilot"],
+                "copilot-cli-unbound",
+                Some("official"),
+                json!({"env": {"COPILOT_MODEL": "gpt-5"}}),
+                json!({"usage_script": script(true, "custom")}),
+            ),
+            // ── xAI OAuth / Codex OAuth 卡：授权中心里没有账号时回退到按供应商存 ──
+            card(
+                &["claude", "codex"],
+                "xai-oauth",
+                Some("third_party"),
+                relay(),
+                json!({"providerType": "xai_oauth", "usage_script": script(true, "official_subscription")}),
+            ),
+            card(
+                &["claude"],
+                "xai-oauth-no-usage",
+                Some("third_party"),
+                relay(),
+                json!({"providerType": "xai_oauth"}),
+            ),
+            card(
+                &["claude"],
+                "codex-oauth-with-template",
+                Some("third_party"),
+                relay(),
+                json!({"providerType": "codex_oauth", "usage_script": script(true, "official_subscription")}),
+            ),
+            // ── WorkBuddy / CodeBuddy 官方登录卡 ──
+            card(
+                &["workbuddy"],
+                "workbuddy-official",
+                Some("official"),
+                json!({}),
+                json!({"authBinding": binding("workbuddy_account", "wb-1")}),
+            ),
+            card(
+                &["codebuddy"],
+                "codebuddy-official",
+                Some("official"),
+                json!({}),
+                json!({"authBinding": binding(codebuddy, "cb-1")}),
+            ),
+            // ── 第三方余额：按供应商存，多套餐可展开 ──
+            card(
+                &["claude"],
+                "relay-balance",
+                Some("third_party"),
+                relay(),
+                json!({"usage_script": {"enabled": true, "language": "javascript", "code": "", "templateType": "balance", "autoQueryInterval": 30}}),
+            ),
+        ]
+    }
+
+    /// 前端卡片测试从 `tests/config/quotaSources.json` 取额度来源；确认改动后用
+    /// `CC_SWITCH_UPDATE_GOLDEN=1 cargo test quota_sources_match_shared_fixture` 重新生成。
+    #[test]
+    fn quota_sources_match_shared_fixture() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/config/quotaSources.json");
+        let runtimes = runtimes();
+        let cards: Vec<Value> = cards()
+            .into_iter()
+            .map(|(apps, card)| {
+                let provider: Provider =
+                    serde_json::from_value(card.clone()).expect("fixture card is a provider");
+                let sources: Map<String, Value> = apps
+                    .into_iter()
+                    .map(|app| {
+                        let app_type = AppType::from_str(app).expect("fixture app");
+                        let by_runtime: Map<String, Value> = runtimes
+                            .iter()
+                            .filter(|(_, _, agy_only)| !agy_only || app_type == AppType::Agy)
+                            .map(|(name, runtime, _)| {
+                                let source = quota::resolve(&app_type, &provider, runtime);
+                                (name.to_string(), json!(source))
+                            })
+                            .collect();
+                        (app.to_string(), Value::Object(by_runtime))
+                    })
+                    .collect();
+                json!({"provider": card, "sources": sources})
+            })
+            .collect();
+        let runtimes: Map<String, Value> = runtimes
+            .iter()
+            .map(|(name, runtime, _)| (name.to_string(), runtime_json(runtime)))
+            .collect();
+        let fixture = json!({"runtimes": runtimes, "cards": cards});
+        let expected = serde_json::to_string_pretty(&fixture).unwrap() + "\n";
+        if std::env::var_os("CC_SWITCH_UPDATE_GOLDEN").is_some() {
+            std::fs::write(&path, &expected).unwrap();
+        }
+        let actual = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            actual, expected,
+            "tests/config/quotaSources.json is out of date; after an intended change, regenerate it with CC_SWITCH_UPDATE_GOLDEN=1"
+        );
+    }
 }

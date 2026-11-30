@@ -1,6 +1,11 @@
 import type { AppId } from "@/lib/api";
 import type { Provider } from "@/types";
-import { isOAuthProviderType } from "@/config/constants";
+import {
+  isOAuthProviderType,
+  PROVIDER_TYPES,
+  TEMPLATE_TYPES,
+} from "@/config/constants";
+import type { ProviderQuotaSource } from "@/lib/api/subscription";
 import { isCopilotOfficialCard } from "@/config/copilotConfig";
 import { resolveManagedAccountId } from "@/lib/authBinding";
 import {
@@ -219,4 +224,26 @@ export function providerNeedsRouting(
   }
 
   return false;
+}
+
+/**
+ * 这张卡是不是 Copilot 反代卡（副标题写 GitHub 账号、没有「配置用量查询」入口）。
+ * 声明了类型的卡直接认；只靠用量模板认的卡，额度来源返回后以后端解析的结果为准，
+ * 来源还没返回（首帧，或来源查询一直失败）时先按卡上存的模板认。
+ *
+ * `source`：`undefined` 表示来源还没返回，`null` 表示后端说这张卡不查额度。
+ */
+export function isCopilotProxyCard(
+  appId: AppId,
+  provider: Provider,
+  source: ProviderQuotaSource | null | undefined,
+): boolean {
+  if (appId === "copilot") return false;
+  if (provider.meta?.providerType === PROVIDER_TYPES.GITHUB_COPILOT) {
+    return true;
+  }
+  if (source !== undefined) return source?.display.kind === "copilot";
+  return (
+    provider.meta?.usage_script?.templateType === TEMPLATE_TYPES.GITHUB_COPILOT
+  );
 }

@@ -17,7 +17,11 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
-use crate::{config::atomic_write_private, kimi_config, services::subscription::SubscriptionQuota};
+use crate::{
+    config::atomic_write_private,
+    kimi_config,
+    services::{quota::QuotaFetchError, subscription::SubscriptionQuota},
+};
 
 const CLIENT_ID: &str = "17e5f671-d194-4dfb-9706-5516cb48c098";
 const PROVIDER_ID: &str = kimi_config::OFFICIAL_PROVIDER_ID;
@@ -651,7 +655,7 @@ impl KimiOAuthManager {
         accounts_status(&home, &store)
     }
 
-    pub async fn quota(&self, account_id: &str) -> Result<SubscriptionQuota, String> {
+    pub async fn quota(&self, account_id: &str) -> Result<SubscriptionQuota, QuotaFetchError> {
         let home = kimi_config::data_dir();
         let device = device_id(&home)?;
         account::quota(&home, &self.store(), account_id, &device).await

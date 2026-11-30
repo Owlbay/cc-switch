@@ -561,9 +561,29 @@ export const QUOTA_REGISTRY = {
   }),
 } satisfies { [K in QuotaKind]: QuotaRegistration<K> };
 
-/** 一种展示方式登记的条目。 */
-export function quotaRegistration(kind: QuotaKind): QuotaRegistration {
-  return QUOTA_REGISTRY[kind];
+const warnedUnknown = new Set<string>();
+
+/** 后端下发了登记表里没有的种类（前后端版本对不上）：只在控制台说一次，界面不为它崩。 */
+function warnUnknown(what: string, value: string) {
+  const mark = `${what}:${value}`;
+  if (warnedUnknown.has(mark)) return;
+  warnedUnknown.add(mark);
+  console.warn(`[Quota] unknown ${what} "${value}": its quota is not shown`);
+}
+
+const hasOwn = (table: object, key: string) =>
+  Object.prototype.hasOwnProperty.call(table, key);
+
+/**
+ * 一种展示方式登记的条目。`kind` 来自后端；登记表里没有时返回 undefined，调用方不显示
+ * 这份额度，卡片和列表照常渲染。
+ */
+export function quotaRegistration(kind: string): QuotaRegistration | undefined {
+  if (!hasOwn(QUOTA_REGISTRY, kind)) {
+    warnUnknown("display kind", kind);
+    return undefined;
+  }
+  return QUOTA_REGISTRY[kind as QuotaKind];
 }
 
 /** 授权中心的账号服务（后端 `QuotaAccountService`）各自登记在哪种展示方式下。 */
@@ -578,16 +598,23 @@ const ACCOUNT_QUOTA_KIND = {
   workbuddy: "workbuddy",
 } as const satisfies Record<QuotaAccountService, QuotaKind>;
 
-/** 一个账号服务登记的条目（查询、转行、取套餐）。 */
+/**
+ * 一个账号服务登记的条目（查询、转行、取套餐）。`service` 也会来自后端的事件；没登记的
+ * 返回 undefined，调用方不显示、不同步这份额度。
+ */
 export function accountQuotaRegistration(
-  service: QuotaAccountService,
-): AccountQuota<QuotaKind> {
-  return QUOTA_REGISTRY[ACCOUNT_QUOTA_KIND[service]];
+  service: string,
+): AccountQuota<QuotaKind> | undefined {
+  if (!hasOwn(ACCOUNT_QUOTA_KIND, service)) {
+    warnUnknown("account service", service);
+    return undefined;
+  }
+  return QUOTA_REGISTRY[ACCOUNT_QUOTA_KIND[service as QuotaAccountService]];
 }
 
 const ACCOUNT_BINDINGS: QuotaAccountBinding<unknown>[] = (
   Object.keys(ACCOUNT_QUOTA_KIND) as QuotaAccountService[]
-).map((service) => accountQuotaRegistration(service).account);
+).map((service) => QUOTA_REGISTRY[ACCOUNT_QUOTA_KIND[service]].account);
 
 function accountBindingOf(
   queryKey: QueryKey,
@@ -626,7 +653,7 @@ export function quotaCardPlanQuery(
 ): { queryKey: QueryKey; pick?: PlanPicker } | null {
   if (!source) return null;
   const entry = quotaRegistration(source.display.kind);
-  if (!("toView" in entry) || !entry.cardPlanKey) return null;
+  if (!entry || !("toView" in entry) || !entry.cardPlanKey) return null;
   const queryKey = entry.cardPlanKey({ appId, display: source.display });
   return queryKey ? { queryKey, pick: pickerOf(entry) } : null;
 }
@@ -641,10 +668,14 @@ export function useAccountQuotaPlans(
 ): Record<string, string> {
   const { i18n } = useTranslation();
   const entry = accountQuotaRegistration(service);
-  const { keyPrefix, keySuffix } = entry.account;
-  const suffix = keySuffix?.(i18n.language) ?? [];
+  const suffix = entry?.account.keySuffix?.(i18n.language) ?? [];
   return useQuotaPlansByKey(
-    accountIds.map((id) => [id, [...keyPrefix, id, ...suffix]]),
-    pickerOf(entry),
+    entry
+      ? accountIds.map((id) => [
+          id,
+          [...entry.account.keyPrefix, id, ...suffix],
+        ])
+      : [],
+    entry ? pickerOf(entry) : undefined,
   );
 }

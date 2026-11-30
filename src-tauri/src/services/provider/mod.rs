@@ -66,6 +66,7 @@ pub(crate) use live::{
 };
 
 use live::remove_provider_from_live;
+pub(crate) use usage::usage_fetch_error;
 use usage::validate_usage_script;
 
 /// Codex official providers are safe to select during takeover: Codex keeps

@@ -30,7 +30,9 @@
 pub(crate) mod quota;
 
 use crate::sync_utils::MutexExt;
-pub use quota::{account_quota, QuotaUnavailable, WorkBuddyQuota, WorkBuddyQuotaSnapshot};
+pub use quota::{
+    account_quota, is_current_account, QuotaUnavailable, WorkBuddyQuota, WorkBuddyQuotaSnapshot,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -649,29 +651,28 @@ impl WorkBuddyAccountManager {
 
     /// 查额度前要知道的：上次缓存、它是不是 WorkBuddy 当前登着的号、WorkBuddy 在不在运行。
     /// 顺手把当前登录收录 / 更新进账号表（同 `status`）。
-    fn quota_context(&self, account_id: &str) -> Result<quota::QuotaContext, AppError> {
+    /// 账号表里没有这个号时为 `None`。
+    fn quota_context(&self, account_id: &str) -> Result<Option<quota::QuotaContext>, AppError> {
         let current = self.status()?.current_account_id;
         let cached = {
             let store = self.lock();
-            store
-                .accounts
-                .get(account_id)
-                .ok_or_else(|| account_not_found(account_id))?
-                .quota
-                .clone()
+            let Some(account) = store.accounts.get(account_id) else {
+                return Ok(None);
+            };
+            account.quota.clone()
         };
         let current = current.as_deref() == Some(account_id);
         // 企业号（`.info` 带 `enterpriseId`）的额度走企业接口（同 WorkBuddy `billing()`）
         let enterprise = current
             && live_account(&self.paths)
                 .is_some_and(|account| plain(account.get("enterpriseId")).is_some());
-        Ok(quota::QuotaContext {
+        Ok(Some(quota::QuotaContext {
             cached,
             current,
             running: current && (self.running)(),
             enterprise,
             discovery: self.paths.wbipc_discovery.clone(),
-        })
+        }))
     }
 
     /// 把查到的额度记进账号表。查询期间 WorkBuddy 换了号（当前登录已经不是它）就不记，返回 false。

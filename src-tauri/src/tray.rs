@@ -26,8 +26,8 @@ use crate::error::AppError;
 use crate::provider::Provider;
 use crate::provider_kind::ProviderKind;
 use crate::services::quota::{
-    self, QuotaAccountService, QuotaRaw, QuotaRequest, QuotaRuntime, QuotaSourceKey, QuotaStore,
-    QuotaTrigger,
+    self, QuotaAccountService, QuotaFailureKind, QuotaRaw, QuotaRuntime, QuotaSource,
+    QuotaSourceKey, QuotaStore, QuotaTrigger,
 };
 use crate::store::AppState;
 
@@ -826,7 +826,7 @@ struct QuotaLine {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum QuotaFailure {
-    /// 没有更具体的原因（脚本结果只有成功 / 失败）。
+    /// 没有更具体的原因。
     Other,
     LoginExpired,
     /// 访问令牌过期、刷新令牌还在：客户端下次运行时自己会换新的。
@@ -1012,7 +1012,17 @@ fn format_script_result(
     result: &crate::provider::UsageResult,
 ) -> Option<QuotaView> {
     if !result.success {
-        return Some(QuotaView::Failed(QuotaFailure::Other));
+        // 没登录 / 授权中心里没有这个号时不说话（和订阅额度、卡片一致）
+        return match result.failure_kind {
+            Some(QuotaFailureKind::NoCredentials) => None,
+            Some(QuotaFailureKind::LoginExpired) => {
+                Some(QuotaView::Failed(QuotaFailure::LoginExpired))
+            }
+            Some(QuotaFailureKind::TokenRefreshPending) => {
+                Some(QuotaView::Failed(QuotaFailure::TokenRefreshPending))
+            }
+            _ => Some(QuotaView::Failed(QuotaFailure::Other)),
+        };
     }
     let data = result.data.as_ref()?;
     // commands::provider 的 token_plan / official_subscription 分支把每档扁平化成一条
@@ -1158,7 +1168,9 @@ fn usage_view(
         key,
         Some(
             QuotaSourceKey::Account {
-                service: QuotaAccountService::Codex,
+                // agy 登着的号实时查到的那份同时写在客户端登录的键下（是同一份，归属另有
+                // 记录），清掉只会让没绑号的官方卡再起一次 agy
+                service: QuotaAccountService::Codex | QuotaAccountService::Agy,
                 ..
             } | QuotaSourceKey::ClientLogin { .. }
         )
@@ -3679,10 +3691,13 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
             }
         };
 
-        if let Some(key) = tray_usage_key(app_type, &current, &runtime) {
-            let max_age = quota::tray_max_age(&key);
+        let request = quota::resolve(app_type, &current, &runtime)
+            .as_ref()
+            .and_then(QuotaSource::request);
+        if let Some(request) = request {
+            let max_age = quota::tray_max_age(&request.key);
             // 托盘不显示套餐，不多问那一次
-            let request = QuotaRequest::new(key).for_card(app_type.clone(), &current_id);
+            let request = request.for_card(app_type.clone(), &current_id);
             usage_futures.push(async move {
                 let result = quota::refresh(app, request, max_age, QuotaTrigger::Auto).await;
                 if let Err(e) = result {
@@ -3699,6 +3714,7 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
 /// 供应商（余额、套餐），仓库里还没有、或上次查询已超过它自己的自动查询间隔，就在后台
 /// 补查一次——和主界面供应商卡片是同一个刷新入口，结果写进额度仓库后面板跟着刷新。
 /// 自动查询间隔为 0（关掉了）的不查；在用的那家由 `refresh_all_usage_in_tray` 负责。
+/// 不论上次成败都按这张卡自己的间隔：一直失败的卡不会每次弹出面板都再查一遍。
 pub(crate) async fn refresh_panel_provider_usage(app: &tauri::AppHandle) {
     use futures::future::join_all;
 
@@ -3721,17 +3737,19 @@ pub(crate) async fn refresh_panel_provider_usage(app: &tauri::AppHandle) {
                 continue;
             };
             // 只补查经脚本查询取数的来源（余额、套餐、Copilot）；间隔为 0 是关掉了自动查询
-            let (Some(key), Some(interval_minutes)) =
-                (source.key.clone(), source.panel_refresh_minutes())
+            let (Some(request), Some(interval_minutes)) =
+                (source.request(), source.panel_refresh_minutes())
             else {
                 continue;
             };
             if interval_minutes == 0 {
                 continue;
             }
-            // 这张卡自己的自动查询间隔就是时效：间隔内查过就不再查
+            // 这张卡自己的自动查询间隔就是时效：间隔内查过（不论成败）就不再查
             let max_age = std::time::Duration::from_secs(interval_minutes * 60);
-            let request = QuotaRequest::new(key).for_card(app_type.clone(), id);
+            let request = request
+                .for_card(app_type.clone(), id)
+                .failures_wait_max_age();
             due.push((app_type.clone(), id.clone(), request, max_age));
         }
     }

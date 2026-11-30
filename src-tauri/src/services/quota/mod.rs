@@ -10,8 +10,9 @@
 //! 额度快照只放在这里：`tests::quota_snapshots_stay_in_quota_store` 会在别的文件自己
 //! 攒一份额度缓存时让构建失败。
 //!
-//! 账号被删除 / 登出、卡片关掉或删掉额度查询之后，对应快照经 [`forget_account`]、
-//! [`forget_service_accounts`]、[`forget_unused`] 立即清除。
+//! 账号被删除 / 登出、卡片关掉或删掉额度查询、客户端换了登录的号之后，对应快照经
+//! [`forget_account`]、[`forget_service_accounts`]、[`forget_unused`]、
+//! [`forget_client_login`] 立即清除。
 //!
 //! “这张卡的额度属于谁”也只在这里解析（[`resolve`]）：托盘、脚本查询的写仓库处、供应商卡片
 //! 用的是同一份结果，`tests::quota_source_is_resolved_only_here` 守着这条边界。
@@ -23,8 +24,8 @@ mod refresh;
 mod source;
 mod store;
 
-pub use failure::{classify, QuotaFailureKind};
-pub use forget::{forget_account, forget_service_accounts, forget_unused};
+pub use failure::{classify, QuotaFailureKind, QuotaFetchError};
+pub use forget::{forget_account, forget_client_login, forget_service_accounts, forget_unused};
 pub use key::{QuotaAccountService, QuotaSourceKey};
 pub use refresh::{
     read, refresh, refresh_interactive, tray_max_age, QuotaRequest, QuotaTrigger,
@@ -56,11 +57,71 @@ mod tests {
         "QuotaRaw>",
     ];
 
-    /// 第一个 `#[cfg(test)]` 之前的生产代码；测试里可以自己建仓库。
-    fn production_part(source: &str) -> &str {
-        source
-            .find("#[cfg(test)]")
-            .map_or(source, |end| &source[..end])
+    const CFG_TEST: &str = "#[cfg(test)]";
+
+    /// 生产代码：把每个 `#[cfg(test)]` 和紧跟着的那一项（`mod … { … }`、函数、`use …;`）
+    /// 抹成空白，其余原样留着——文件中间有一段测试代码，后面的生产代码照样要查。
+    /// 换行保留，行号对得上原文件。
+    fn production_part(source: &str) -> String {
+        let bytes = source.as_bytes();
+        let mut out = String::with_capacity(source.len());
+        let mut kept_from = 0;
+        let mut search_from = 0;
+        while let Some(found) = source[search_from..].find(CFG_TEST) {
+            let start = search_from + found;
+            // 这一项到哪里结束：先遇到 `;` 就到它，先遇到 `{` 就到配对的 `}`
+            let mut depth = 0usize;
+            let mut end = bytes.len();
+            for (offset, byte) in bytes[start + CFG_TEST.len()..].iter().enumerate() {
+                match byte {
+                    b'{' => depth += 1,
+                    b'}' if depth > 0 => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = start + CFG_TEST.len() + offset + 1;
+                            break;
+                        }
+                    }
+                    b';' if depth == 0 => {
+                        end = start + CFG_TEST.len() + offset + 1;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            out.push_str(&source[kept_from..start]);
+            out.extend(source[start..end].chars().filter(|c| *c == '\n'));
+            kept_from = end;
+            search_from = end;
+        }
+        out.push_str(&source[kept_from..]);
+        out
+    }
+
+    #[test]
+    fn production_part_drops_only_the_test_items() {
+        let source = "fn a() {}\n\
+            #[cfg(test)]\nmod tests {\n    fn t() { let _ = QuotaStore::new(); }\n}\n\
+            fn b() {}\n\
+            #[cfg(test)]\nuse helper::seed;\n\
+            #[cfg(test)]\npub fn seed(&self) {\n    self.put(1);\n}\n\
+            fn c() {}\n";
+        let production = production_part(source);
+        for kept in ["fn a() {}", "fn b() {}", "fn c() {}"] {
+            assert!(production.contains(kept), "{kept}");
+        }
+        for dropped in ["QuotaStore::new", "helper::seed", "self.put", "cfg(test)"] {
+            assert!(!production.contains(dropped), "{dropped}");
+        }
+        assert_eq!(
+            production.lines().count(),
+            source.lines().count(),
+            "行号不变"
+        );
+        assert_eq!(
+            production.lines().position(|line| line == "fn c() {}"),
+            source.lines().position(|line| line == "fn c() {}")
+        );
     }
 
     fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -202,7 +263,7 @@ mod tests {
             violations.is_empty(),
             "quota source decided outside src/{OWNER_DIR}:\n  {}\n\
              Ask services::quota::resolve(app, provider, &QuotaRuntime) which key a card's \
-             quota lives under (and QuotaSourceKey::is_official_account for the manual-only \
+             quota lives under (and QuotaSource::queries_official_api for the manual-only \
              policy); do not re-derive it from usage_script, templates or account bindings.",
             violations.join("\n  ")
         );
@@ -263,6 +324,7 @@ mod tests {
             }
             let source = std::fs::read_to_string(&path).expect("read source");
             let production = production_part(&source);
+            let production = production.as_str();
             let relative = path
                 .strip_prefix(&src)
                 .unwrap_or(&path)

@@ -51,13 +51,16 @@ export interface SubscriptionQuota {
  * 一次查询为什么没拿到额度（同后端 `QuotaFailureKind`）。只有 `transient`（网络错误、
  * 超时、上游 5xx / 429）才继续展示上一次成功的结果，其余立即透出。
  */
-export type QuotaFailureKind =
-  | "loginExpired"
-  | "tokenRefreshPending"
-  | "noCredentials"
-  | "configError"
-  | "transient"
-  | "unavailable";
+export const QUOTA_FAILURE_KINDS = [
+  "loginExpired",
+  "tokenRefreshPending",
+  "noCredentials",
+  "configError",
+  "transient",
+  "unavailable",
+] as const;
+
+export type QuotaFailureKind = (typeof QUOTA_FAILURE_KINDS)[number];
 
 /** Claude 账号的套餐：Claude Code 记在凭据里（`subscriptionType` / `rateLimitTier`） */
 export interface ClaudeAccountPlan {

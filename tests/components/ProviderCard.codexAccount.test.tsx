@@ -7,9 +7,8 @@ import { http, HttpResponse } from "msw";
 import type { AppId, ManagedAuthStatus } from "@/lib/api";
 import { server } from "../msw/server";
 import type { Provider } from "@/types";
-import type { ProviderQuotaSource } from "@/lib/api/subscription";
 import { createTestQueryClient } from "../utils/testQueryClient";
-import { quotaSource, seedQuotaSource } from "../utils/quotaSource";
+import { resolvedQuotaSource, seedQuotaSource } from "../utils/quotaSource";
 
 const codexQuotaFooterProps = vi.hoisted(() => vi.fn());
 
@@ -90,28 +89,6 @@ const authStatus = (login: string): ManagedAuthStatus => ({
   ],
 });
 
-/**
- * 后端对这些卡解析出的额度来源：绑了账号的 Codex 官方卡默认查（关掉就不查）、按存的间隔轮询；
- * 别的应用下的 Codex OAuth 卡恒查；没绑账号的 Codex 官方卡是 CLI 自己的登录，这里都没开官方订阅。
- */
-function resolvedSource(
-  provider: Provider,
-  appId: AppId,
-): ProviderQuotaSource | null {
-  const accountId = provider.meta?.authBinding?.accountId ?? null;
-  const usage = provider.meta?.usage_script;
-  if (appId !== "codex") {
-    return provider.meta?.providerType === "codex_oauth"
-      ? quotaSource({ kind: "codexAccount", accountId })
-      : null;
-  }
-  if (!accountId || usage?.enabled === false) return null;
-  return quotaSource(
-    { kind: "codexAccount", accountId },
-    usage?.autoQueryInterval ?? 5,
-  );
-}
-
 function renderCard(
   provider: Provider,
   options: {
@@ -129,7 +106,7 @@ function renderCard(
     queryClient,
     appId,
     provider.id,
-    resolvedSource(provider, appId),
+    resolvedQuotaSource(appId, provider),
   );
   if (options.planName) {
     queryClient.setQueryData(

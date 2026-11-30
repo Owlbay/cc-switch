@@ -62,6 +62,8 @@ export function ProviderQuotaFooter({
 }: ProviderQuotaFooterProps) {
   const renderAs = (display: QuotaSourceDisplay) => {
     const entry = quotaRegistration(display.kind);
+    // 登记表里没有的展示方式：不画额度区，卡片其余部分照常
+    if (!entry) return null;
     const args: QuotaCardArgs = {
       appId,
       provider,

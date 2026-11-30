@@ -442,6 +442,9 @@ pub enum CopilotAuthError {
     #[error("Copilot 令牌获取失败: {0}")]
     CopilotTokenFetchFailed(String),
 
+    #[error("获取使用量失败: {status} - {body}")]
+    UsageRequestFailed { status: u16, body: String },
+
     #[error("网络错误: {0}")]
     NetworkError(String),
 
@@ -1469,15 +1472,16 @@ impl CopilotAuthManager {
 
         if !response.status().is_success() {
             let status = response.status();
-            let text = response.text().await.unwrap_or_default();
-            return Err(CopilotAuthError::CopilotTokenFetchFailed(format!(
-                "获取使用量失败: {status} - {text}"
-            )));
+            let body = response.text().await.unwrap_or_default();
+            return Err(CopilotAuthError::UsageRequestFailed {
+                status: status.as_u16(),
+                body,
+            });
         }
 
-        let usage: CopilotUsageResponse = response
-            .json()
-            .await
+        // 先读完响应体再解析：读到一半断了是网络错误，拿到完整响应却读不懂才是解析错误
+        let raw = response.bytes().await?;
+        let usage: CopilotUsageResponse = serde_json::from_slice(&raw)
             .map_err(|e| CopilotAuthError::ParseError(e.to_string()))?;
 
         // 存储动态 API 端点（如果有）

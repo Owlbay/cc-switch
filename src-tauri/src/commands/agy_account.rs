@@ -6,7 +6,9 @@ use std::sync::Arc;
 use crate::commands::auth::map_agy_account;
 use crate::error::AppError;
 use crate::services::agy_account::AgyAccountManager;
-use crate::services::quota::{self, QuotaAccountService, QuotaSourceKey, QuotaTrigger};
+use crate::services::quota::{
+    self, QuotaAccountService, QuotaFetchError, QuotaSourceKey, QuotaTrigger,
+};
 use crate::services::subscription::SubscriptionQuota;
 
 const TOOL: &str = "agy";
@@ -152,7 +154,7 @@ async fn last_known(manager: &AgyAccountManager, account_id: Option<&str>) -> Su
 pub(crate) async fn fetch_agy_quota(
     manager: &AgyAccountManager,
     account_id: Option<&str>,
-) -> Result<AgyFetched, String> {
+) -> Result<AgyFetched, QuotaFetchError> {
     let live = crate::services::subscription_agy::get_agy_subscription_quota;
     if !crate::services::agy_account::keychain::supported() {
         return Ok(AgyFetched {

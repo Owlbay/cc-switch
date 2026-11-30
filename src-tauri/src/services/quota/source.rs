@@ -7,6 +7,7 @@
 use serde::Serialize;
 
 use super::key::{QuotaAccountService, QuotaSourceKey};
+use super::refresh::QuotaRequest;
 use crate::app_config::AppType;
 use crate::provider::{Provider, UsageScript};
 use crate::provider_kind::ProviderKind;
@@ -114,9 +115,40 @@ pub struct QuotaSource {
     /// 卡上用量配置里存的间隔，托盘面板补查脚本额度时用
     #[serde(skip)]
     configured_minutes: Option<u64>,
+    /// 卡上的用量模板经脚本查询路径打的是哪个官方账号接口；不是这两种模板时为 `None`
+    #[serde(skip)]
+    official_template: Option<OfficialTemplate>,
+}
+
+/// 用量模板里经脚本查询路径、实际查官方账号接口的两种。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OfficialTemplate {
+    /// 开着的官方订阅模板：查客户端自己的登录或授权中心的 xAI 账号
+    Subscription,
+    /// Copilot 模板、Copilot 反代卡：查 GitHub 账号的 Copilot 额度
+    Copilot,
 }
 
 impl QuotaSource {
+    /// 这张卡的额度查询打的是不是官方账号的接口（「只手动查询额度」只拦这种）。账号、客户端
+    /// 登录的键一定是；按供应商存的键里也有：授权中心里定不出账号时回退到脚本路径的官方
+    /// 订阅模板、Copilot，以及非官方卡上存着的这两种模板。
+    pub fn queries_official_api(&self) -> bool {
+        !matches!(self.key, Some(QuotaSourceKey::Provider { .. }))
+            || self.official_template.is_some()
+    }
+
+    /// 卡上开着官方订阅模板：脚本查询路径查的是官方订阅额度，不跑第三方脚本。
+    pub fn runs_official_subscription_template(&self) -> bool {
+        self.official_template == Some(OfficialTemplate::Subscription)
+    }
+
+    /// 刷新这个来源用的请求（带着查的是不是官方接口）；仓库里没有键的来源为 `None`。
+    pub fn request(&self) -> Option<QuotaRequest> {
+        let key = self.key.clone()?;
+        Some(QuotaRequest::new(key).official_api(self.queries_official_api()))
+    }
+
     /// 托盘面板替不在用的卡补查额度的间隔（分钟）：只有经脚本查询取数的来源才补查，
     /// 其余返回 `None`；0 表示这张卡关了自动查询。
     pub fn panel_refresh_minutes(&self) -> Option<u64> {
@@ -233,12 +265,25 @@ pub fn resolve(app: &AppType, provider: &Provider, runtime: &QuotaRuntime) -> Op
     let declared = ProviderKind::declared(provider);
     let official = is_official_card(app, provider);
 
+    // 脚本查询路径对这两种模板不跑脚本，直接查官方账号接口：Copilot 模板和 Copilot 反代卡
+    // （含只按旧地址认出来的）不看开关，官方订阅模板要开着
+    let copilot_usage = template == Some(TEMPLATE_GITHUB_COPILOT)
+        || (*app != AppType::Copilot && provider.is_github_copilot());
+    let official_template = if copilot_usage {
+        Some(OfficialTemplate::Copilot)
+    } else if enabled == Some(true) && template == Some(TEMPLATE_OFFICIAL_SUBSCRIPTION) {
+        Some(OfficialTemplate::Subscription)
+    } else {
+        None
+    };
+
     let source = |key: Option<QuotaSourceKey>, display, auto_query_minutes| {
         Some(QuotaSource {
             key,
             display,
             auto_query_minutes,
             configured_minutes,
+            official_template,
         })
     };
     let account_key = |service, account_id: Option<String>| {

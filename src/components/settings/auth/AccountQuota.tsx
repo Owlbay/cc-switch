@@ -326,6 +326,8 @@ export function AccountQuota({
   planInLabel,
 }: AccountQuotaProps) {
   const entry = accountQuotaRegistration(service);
+  // 没登记的账号服务：这一列不画，列表其余部分照常
+  if (!entry) return null;
   const inactive =
     isCurrent === false ? entry.account.useInactiveQuota : undefined;
   return (

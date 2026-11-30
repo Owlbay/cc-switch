@@ -5,9 +5,8 @@ import { ProviderCard } from "@/components/providers/ProviderCard";
 import type { AppId, ManagedAuthStatus } from "@/lib/api";
 import { agyAuthStatusQuery } from "@/lib/query/subscription";
 import type { Provider } from "@/types";
-import type { ProviderQuotaSource } from "@/lib/api/subscription";
 import { createTestQueryClient } from "../utils/testQueryClient";
-import { quotaSource, seedQuotaSource } from "../utils/quotaSource";
+import { resolvedQuotaSource, seedQuotaSource } from "../utils/quotaSource";
 
 vi.mock("@/components/providers/ProviderCardActions", () => ({
   ProviderCardActions: () => null,
@@ -40,26 +39,23 @@ vi.mock("@/lib/query/queries", () => ({
   useUsageQuery: () => ({ data: undefined }),
 }));
 
-/**
- * 后端对 Antigravity 官方卡解析出的额度来源：开了官方订阅额度才查；绑了账号、平台又能切号
- * 时按那个号查，否则读 agy 当前登录（能不能切号由后端按平台判断）。
- */
-function resolvedSource(provider: Provider): ProviderQuotaSource | null {
-  if (provider.category !== "official") return null;
-  if (!provider.meta?.usage_script?.enabled) return null;
-  const accountId = provider.meta.authBinding?.accountId;
-  return accountId && (platform.mac || platform.linux)
-    ? quotaSource({ kind: "agyAccount", accountId }, 0)
-    : quotaSource({ kind: "clientLogin" }, 0);
-}
-
 function renderCard(
   provider: Provider,
   appId: AppId = "agy",
   cachedAgyAuthStatus?: ManagedAuthStatus,
 ) {
   const queryClient = createTestQueryClient();
-  seedQuotaSource(queryClient, appId, provider.id, resolvedSource(provider));
+  // 能不能切 agy 的登录由后端按平台判断：夹具里两种平台各解析了一份
+  const runtime =
+    appId !== "agy" || platform.mac || platform.linux
+      ? "signedOut"
+      : "signedOutNoAgySwitch";
+  seedQuotaSource(
+    queryClient,
+    appId,
+    provider.id,
+    resolvedQuotaSource(appId, provider, runtime),
+  );
   if (cachedAgyAuthStatus) {
     // A disabled React Query observer still receives existing cache entries.
     queryClient.setQueryData(agyAuthStatusQuery.queryKey, cachedAgyAuthStatus);

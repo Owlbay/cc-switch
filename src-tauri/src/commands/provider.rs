@@ -9,9 +9,11 @@ use crate::commands::xai_oauth::XaiOAuthState;
 use crate::error::AppError;
 use crate::provider::{ClaudeDesktopMode, Provider, ProviderMeta};
 use crate::provider_kind::ProviderKind;
+use crate::proxy::providers::copilot_auth::CopilotAuthError;
 use crate::services::provider::{agy_direct, EditorSave, EditorView};
 use crate::services::quota::{
-    self, QuotaDisplay, QuotaRequest, QuotaRuntime, QuotaSource, QuotaSourceKey, QuotaTrigger,
+    self, QuotaDisplay, QuotaFailureKind, QuotaFetchError, QuotaRequest, QuotaRuntime, QuotaSource,
+    QuotaSourceKey, QuotaTrigger,
 };
 use crate::services::{
     EndpointLatency, ProviderService, ProviderSortUpdate, SpeedtestService, SwitchResult,
@@ -650,7 +652,18 @@ pub async fn queryProviderUsage(
     let source = provider
         .as_ref()
         .and_then(|provider| quota::resolve(&app_type, provider, &QuotaRuntime::load()));
-    let card = |key| QuotaRequest::new(key).for_card(app_type.clone(), &providerId);
+    // 查的是不是官方账号接口、卡上是不是开着官方订阅模板，都读来源解析的结果
+    let official_api = source
+        .as_ref()
+        .is_some_and(QuotaSource::queries_official_api);
+    let official_subscription = source
+        .as_ref()
+        .is_some_and(QuotaSource::runs_official_subscription_template);
+    let card = |key| {
+        QuotaRequest::new(key)
+            .official_api(official_api)
+            .for_card(app_type.clone(), &providerId)
+    };
 
     match usage_slot(&app_type, &providerId, source) {
         Some(UsageSlot::Script(key)) => {
@@ -662,9 +675,7 @@ pub async fn queryProviderUsage(
         }
         // 官方订阅模板替授权中心的 xAI 账号查：按账号刷新（和授权中心那一行是同一份），
         // 再换成脚本结果的形状给卡片
-        Some(UsageSlot::XaiAccount(key))
-            if provider.as_ref().is_some_and(queries_official_subscription) =>
-        {
+        Some(UsageSlot::XaiAccount(key)) if official_subscription => {
             let refreshed = quota::refresh_interactive(&app_handle, card(key), trigger).await?;
             let result = refreshed
                 .raw
@@ -682,18 +693,6 @@ pub async fn queryProviderUsage(
             Ok(result)
         }
     }
-}
-
-/// 这张卡的用量配置是不是开着的官方订阅额度模板。
-fn queries_official_subscription(provider: &Provider) -> bool {
-    provider
-        .meta
-        .as_ref()
-        .and_then(|meta| meta.usage_script.as_ref())
-        .is_some_and(|script| {
-            script.enabled
-                && script.template_type.as_deref() == Some(TEMPLATE_TYPE_OFFICIAL_SUBSCRIPTION)
-        })
 }
 
 /// 脚本形状的结果没经额度仓库时，单独通知界面按卡片缓存的那份。
@@ -799,7 +798,7 @@ pub(crate) async fn query_usage_by_script(
     app_handle: &tauri::AppHandle,
     app_type: &AppType,
     provider_id: &str,
-) -> Result<crate::provider::UsageResult, String> {
+) -> Result<crate::provider::UsageResult, QuotaFetchError> {
     let state = app_handle.state::<AppState>();
     let copilot_state = app_handle.state::<CopilotAuthState>();
     let xai_state = app_handle.state::<XaiOAuthState>();
@@ -826,13 +825,30 @@ pub(crate) async fn query_usage_by_script(
 pub(crate) async fn copilot_account_usage(
     copilot_state: &CopilotAuthState,
     account_id: Option<&str>,
-) -> Result<crate::provider::UsageResult, String> {
+) -> Result<crate::provider::UsageResult, QuotaFetchError> {
     let auth_manager = copilot_state.0.read().await;
     let usage = match account_id {
         Some(account_id) => auth_manager.fetch_usage_for_account(account_id).await,
         None => auth_manager.fetch_usage().await,
-    }
-    .map_err(|e| format!("Failed to fetch Copilot usage: {e}"))?;
+    };
+    let usage = match usage {
+        Ok(usage) => usage,
+        Err(error) => {
+            // 没指定账号、授权中心里也没有 GitHub 账号时 `fetch_usage` 同样报令牌无效：
+            // 那是没登录，不是登录过期
+            let signed_out =
+                account_id.is_none() && auth_manager.resolve_default_account_id().await.is_none();
+            let kind = if signed_out {
+                QuotaFailureKind::NoCredentials
+            } else {
+                copilot_usage_failure(&error)
+            };
+            return Err(QuotaFetchError::new(
+                kind,
+                format!("Failed to fetch Copilot usage: {error}"),
+            ));
+        }
+    };
     let premium = &usage.quota_snapshots.premium_interactions;
     let used = premium.entitlement - premium.remaining;
 
@@ -851,6 +867,29 @@ pub(crate) async fn copilot_account_usage(
         }]),
         error: None,
     })
+}
+
+/// Copilot 额度没查到时归哪一类：连不上是瞬时；没有这个账号是没登录；GitHub 拒了令牌是
+/// 登录过期；其余按上游状态码或配置错误算。
+fn copilot_usage_failure(error: &CopilotAuthError) -> QuotaFailureKind {
+    match error {
+        CopilotAuthError::NetworkError(_) => QuotaFailureKind::Transient,
+        CopilotAuthError::UsageRequestFailed { status, .. } => {
+            QuotaFailureKind::from_http_status(*status)
+        }
+        CopilotAuthError::AccountNotFound(_)
+        | CopilotAuthError::DeviceFlowNotStarted
+        | CopilotAuthError::AuthorizationPending => QuotaFailureKind::NoCredentials,
+        CopilotAuthError::GitHubTokenInvalid
+        | CopilotAuthError::ModelsUnauthorized
+        | CopilotAuthError::AccessDenied
+        | CopilotAuthError::ExpiredToken => QuotaFailureKind::LoginExpired,
+        CopilotAuthError::CopilotTokenFetchFailed(_)
+        | CopilotAuthError::ParseError(_)
+        | CopilotAuthError::IoError(_)
+        | CopilotAuthError::NoCopilotSubscription
+        | CopilotAuthError::InvalidDomain(_) => QuotaFailureKind::ConfigError,
+    }
 }
 
 /// 订阅额度换成脚本结果的形状：每档一条，百分比。
@@ -896,7 +935,7 @@ async fn query_usage_for(
     app_type: &AppType,
     provider_id: &str,
     provider: Option<&Provider>,
-) -> Result<crate::provider::UsageResult, String> {
+) -> Result<crate::provider::UsageResult, QuotaFetchError> {
     let usage_script = provider
         .and_then(|p| p.meta.as_ref())
         .and_then(|m| m.usage_script.as_ref());
@@ -940,7 +979,7 @@ async fn query_usage_for(
             team_project_id.as_deref(),
         )
         .await
-        .map_err(|e| format!("Failed to query coding plan: {e}"))?;
+        .map_err(|e| QuotaFetchError::transient(format!("Failed to query coding plan: {e}")))?;
 
         // 智谱按量账户没有 Coding Plan：有套餐显示套餐，没有就显示账户余额（#8465），
         // 不再显示「查询失败」让人以为供应商坏了。卡片和托盘都按余额样式显示这条结果。
@@ -949,7 +988,9 @@ async fn query_usage_for(
             crate::services::coding_plan::CodingPlanOutcome::ZhipuNoPlan(_) => {
                 return crate::services::balance::query_zhipu_balance(&base_url, &api_key)
                     .await
-                    .map_err(|e| format!("Failed to query balance: {e}"));
+                    .map_err(|e| {
+                        QuotaFetchError::transient(format!("Failed to query balance: {e}"))
+                    });
             }
         };
 
@@ -1031,7 +1072,7 @@ async fn query_usage_for(
 
         return crate::services::balance::get_balance(&base_url, &api_key)
             .await
-            .map_err(|e| format!("Failed to query balance: {e}"));
+            .map_err(|e| QuotaFetchError::transient(format!("Failed to query balance: {e}")));
     }
 
     // ── 官方订阅额度查询路径 ──
@@ -1069,18 +1110,20 @@ async fn query_usage_for(
                 false,
             )
             .await
-            .map_err(|e| format!("Failed to query subscription quota: {e}"))?
+            .map_err(|e| e.context("Failed to query subscription quota"))?
         } else {
             crate::services::subscription::get_subscription_quota(app_type.as_str())
                 .await
-                .map_err(|e| format!("Failed to query subscription quota: {e}"))?
+                .map_err(|e| e.context("Failed to query subscription quota"))?
         };
 
         return Ok(subscription_as_usage(quota));
     }
 
     // ── 通用 JS 脚本路径 ──
-    Ok(ProviderService::query_usage(state, app_type.clone(), provider_id).await?)
+    ProviderService::query_usage(state, app_type.clone(), provider_id)
+        .await
+        .map_err(crate::services::provider::usage_fetch_error)
 }
 
 #[allow(non_snake_case)]
@@ -1426,6 +1469,71 @@ mod import_claude_desktop_tests {
             routes["claude-sonnet-5"].label_override.as_deref(),
             Some("kimi-k2")
         );
+    }
+}
+
+#[cfg(test)]
+mod copilot_usage_failure_tests {
+    use super::copilot_usage_failure;
+    use crate::proxy::providers::copilot_auth::CopilotAuthError;
+    use crate::services::quota::QuotaFailureKind::{self, *};
+
+    /// Copilot 额度没查到时的类别：只有连不上和上游 5xx / 429 是瞬时；没有账号是没登录，
+    /// GitHub 拒了令牌是登录过期，其余是配置错误。
+    #[test]
+    fn copilot_usage_errors_map_to_their_failure_kind() {
+        let http = |status| CopilotAuthError::UsageRequestFailed {
+            status,
+            body: String::new(),
+        };
+        let cases: Vec<(CopilotAuthError, QuotaFailureKind)> = vec![
+            (CopilotAuthError::NetworkError("reset".into()), Transient),
+            (http(500), Transient),
+            (http(503), Transient),
+            (http(429), Transient),
+            (http(403), ConfigError),
+            (http(404), ConfigError),
+            (CopilotAuthError::GitHubTokenInvalid, LoginExpired),
+            (CopilotAuthError::ModelsUnauthorized, LoginExpired),
+            (CopilotAuthError::AccessDenied, LoginExpired),
+            (CopilotAuthError::ExpiredToken, LoginExpired),
+            (
+                CopilotAuthError::AccountNotFound("gh".into()),
+                NoCredentials,
+            ),
+            (CopilotAuthError::DeviceFlowNotStarted, NoCredentials),
+            (CopilotAuthError::AuthorizationPending, NoCredentials),
+            (CopilotAuthError::NoCopilotSubscription, ConfigError),
+            (CopilotAuthError::ParseError("bad json".into()), ConfigError),
+            (CopilotAuthError::IoError("disk".into()), ConfigError),
+            (CopilotAuthError::InvalidDomain("x".into()), ConfigError),
+            (
+                CopilotAuthError::CopilotTokenFetchFailed("HTTP 500".into()),
+                ConfigError,
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(copilot_usage_failure(&error), expected, "{error:?}");
+        }
+    }
+
+    /// 授权中心里没有 GitHub 账号：Copilot 反代卡查不了是「没登录」，不是登录过期或
+    /// 瞬时失败；指定的账号不在授权中心里同理。都不发请求。
+    #[tokio::test]
+    async fn copilot_usage_without_an_account_is_no_credentials() {
+        use crate::commands::copilot::CopilotAuthState;
+        use crate::proxy::providers::copilot_auth::CopilotAuthManager;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let state = CopilotAuthState(std::sync::Arc::new(tokio::sync::RwLock::new(
+            CopilotAuthManager::new(dir.path().to_path_buf()),
+        )));
+        for account in [None, Some("missing")] {
+            let error = super::copilot_account_usage(&state, account)
+                .await
+                .expect_err("no account to query");
+            assert_eq!(error.kind, NoCredentials, "{account:?}: {error}");
+        }
     }
 }
 
