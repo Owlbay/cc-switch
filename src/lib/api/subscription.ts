@@ -5,6 +5,34 @@ import type {
   SubscriptionQuota,
 } from "@/types/subscription";
 
+/** 额度来源键：一份额度快照属于谁（同后端 `QuotaSourceKey`）。 */
+export type QuotaSourceKey =
+  | { kind: "clientLogin"; app: string }
+  | {
+      kind: "account";
+      service: "codex" | "claude" | "xai" | "agy";
+      accountId: string;
+    }
+  | { kind: "provider"; app: string; providerId: string };
+
+export type QuotaFailureKind =
+  | "loginExpired"
+  | "tokenRefreshPending"
+  | "noCredentials"
+  | "configError"
+  | "transient"
+  | "unavailable";
+
+export interface QuotaEntrySummary {
+  key: QuotaSourceKey;
+  shape: "subscription" | "script";
+  success: boolean;
+  /** 毫秒时间戳；这个键还没成功过为 null */
+  lastSuccessAt: number | null;
+  lastAttemptAt: number;
+  failure: QuotaFailureKind | null;
+}
+
 export const subscriptionApi = {
   getQuota: (tool: string): Promise<SubscriptionQuota> =>
     invoke("get_subscription_quota", { tool }),
@@ -50,4 +78,7 @@ export const subscriptionApi = {
     apiKey: string,
   ): Promise<import("@/types").UsageResult> =>
     invoke("get_balance", { baseUrl, apiKey }),
+  /** 诊断用：后端额度仓库里现在有哪些快照（不带原始结果）。 */
+  getQuotaStoreSnapshot: (): Promise<QuotaEntrySummary[]> =>
+    invoke("quota_store_snapshot"),
 };

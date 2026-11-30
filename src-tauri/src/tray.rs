@@ -25,7 +25,7 @@ use crate::app_config::AppType;
 use crate::error::AppError;
 use crate::provider::Provider;
 use crate::provider_kind::ProviderKind;
-use crate::services::usage_cache::UsageCache;
+use crate::services::quota::{QuotaAccountService, QuotaRaw, QuotaSourceKey, QuotaStore};
 use crate::store::AppState;
 
 const TEMPLATE_TYPE_OFFICIAL_SUBSCRIPTION: &str = "official_subscription";
@@ -1182,6 +1182,25 @@ enum TrayUsageSource {
     Script,
 }
 
+/// 这个来源的额度快照在仓库里的键。绑了账号的来源只对应账号键：读不到就是没有，
+/// 不回落到应用级或供应商级的键（#7267）。
+fn quota_source_key(
+    app_type: &AppType,
+    provider_id: &str,
+    source: &TrayUsageSource,
+) -> QuotaSourceKey {
+    let account = |service, account_id: &String| QuotaSourceKey::account(service, account_id);
+    match source {
+        TrayUsageSource::ManagedCodex(id) => account(QuotaAccountService::Codex, id),
+        TrayUsageSource::ClaudeAccount(id) => account(QuotaAccountService::Claude, id),
+        TrayUsageSource::XaiAccount(id) => account(QuotaAccountService::Xai, id),
+        // 这个号不是 agy 现在登着的号时，键下是切走前最后一次查到的
+        TrayUsageSource::AgyAccount(id) => account(QuotaAccountService::Agy, id),
+        TrayUsageSource::Subscription => QuotaSourceKey::client_login(app_type.clone()),
+        TrayUsageSource::Script => QuotaSourceKey::provider(app_type.clone(), provider_id),
+    }
+}
+
 /// Keep the tray's refresh and display paths on the same credentials and toggle.
 fn tray_usage_source(app_type: &AppType, provider: &Provider) -> Option<TrayUsageSource> {
     // Antigravity 官方卡（同卡片）：没存过用量配置时默认查官方额度，和 4.0.44 托盘默认实时查
@@ -1245,13 +1264,13 @@ fn tray_usage_source(app_type: &AppType, provider: &Provider) -> Option<TrayUsag
 /// 在用的那家的额度。🔴 #7267：托管 Codex 账号卡按账号取，缓存缺失时**不能**回落到应用级
 /// 订阅缓存或供应商级脚本缓存。
 fn usage_view(
-    usage_cache: &UsageCache,
+    quota_store: &QuotaStore,
     texts: &TrayTexts,
     app_type: &AppType,
     provider: &Provider,
     provider_id: &str,
 ) -> Option<QuotaView> {
-    // 当前脚本是否启用：禁用/删除时不再沿用旧 UsageCache 结果，
+    // 当前脚本是否启用：禁用/删除时不再沿用仓库里的旧结果，
     // 并顺手 invalidate，防止后续重建继续命中过期数据。
     let source = tray_usage_source(app_type, provider);
     if !matches!(
@@ -1259,60 +1278,32 @@ fn usage_view(
         Some(TrayUsageSource::ManagedCodex(_) | TrayUsageSource::Subscription)
     ) {
         // 在用的不是客户端自己的订阅：应用级订阅缓存是别家留下的，不能沿用。
-        usage_cache.invalidate_subscription(app_type);
+        quota_store.invalidate(&QuotaSourceKey::client_login(app_type.clone()));
     }
     if source.is_none() {
-        usage_cache.invalidate_script(app_type, provider_id);
+        quota_store.invalidate(&QuotaSourceKey::provider(app_type.clone(), provider_id));
         return None;
     }
-    cached_usage_view(usage_cache, texts, app_type, provider_id, source.as_ref())
+    cached_usage_view(quota_store, texts, app_type, provider_id, source.as_ref())
 }
 
 /// 只读缓存的额度（不清缓存）：托盘面板给子面板里每一家写额度时用，
 /// 不在用的那家也只看主界面卡片查过、留在缓存里的结果，不另发请求。
 fn cached_usage_view(
-    usage_cache: &UsageCache,
+    quota_store: &QuotaStore,
     texts: &TrayTexts,
     app_type: &AppType,
     provider_id: &str,
     source: Option<&TrayUsageSource>,
 ) -> Option<QuotaView> {
-    if let Some(TrayUsageSource::ManagedCodex(account_id)) = source {
-        // No fallback: a missing account snapshot must not display another
-        // account's quota from a provider cache or the CLI subscription cache.
-        return usage_cache
-            .with_codex_oauth(account_id, |quota| format_subscription_quota(texts, quota))
-            .flatten();
-    }
-    if let Some(TrayUsageSource::ClaudeAccount(account_id)) = source {
-        // 同上：没查到这个号就不显示，不回落到默认登录的应用级缓存。
-        return usage_cache
-            .with_claude_account(account_id, |quota| format_subscription_quota(texts, quota))
-            .flatten();
-    }
-    if let Some(TrayUsageSource::XaiAccount(account_id)) = source {
-        // 同上：没查到这个号就不显示，不回落到 Grok CLI 登录的应用级缓存。
-        return usage_cache
-            .with_xai_account(account_id, |quota| format_subscription_quota(texts, quota))
-            .flatten();
-    }
-    if let Some(TrayUsageSource::AgyAccount(account_id)) = source {
-        // 同上：这个号不是 agy 现在登着的号时，是切走前最后一次查到的
-        return usage_cache
-            .with_agy_account(account_id, |quota| format_subscription_quota(texts, quota))
-            .flatten();
-    }
-    if source == Some(&TrayUsageSource::Subscription) {
-        // 只读订阅缓存：卡片查到的和托盘悬停查到的都写在这里，两边不会各说各的。
-        return usage_cache
-            .with_subscription(app_type, |quota| format_subscription_quota(texts, quota))
-            .flatten();
-    }
-    source?;
-    // 脚本缓存（Copilot/coding_plan/balance/自定义脚本），借用访问避免克隆整条 UsageResult。
-    usage_cache
-        .with_script(app_type, provider_id, |result| {
-            format_script_result(texts, result)
+    // 只按这个来源自己的键读，没有就不显示：绑号卡不拿别的号、客户端登录或供应商脚本
+    // 留下的快照顶替；卡片查到的和托盘悬停查到的写在同一个键下，两边不会各说各的。
+    let key = quota_source_key(app_type, provider_id, source?);
+    quota_store
+        .with_entry(&key, |entry| match entry.raw() {
+            QuotaRaw::Subscription(quota) => format_subscription_quota(texts, quota),
+            // Copilot/coding_plan/balance/自定义脚本
+            QuotaRaw::Script(result) => format_script_result(texts, result),
         })
         .flatten()
 }
@@ -1754,7 +1745,7 @@ fn collect_app_snapshot(
 
     let quota = current_id.as_deref().and_then(|id| {
         let provider = rows.get(id)?;
-        usage_view(&app_state.usage_cache, texts, app, provider, id)
+        usage_view(&app_state.quota_store, texts, app, provider, id)
     });
 
     let profiles = crate::services::profile::ProfileScope::for_app(app)
@@ -2652,26 +2643,26 @@ fn panel_quota(
 
 /// 缓存里 ChatGPT 订阅（客户端登录或托管 Codex 账号）还能用几次额度重置。
 fn cached_reset_credits(
-    usage_cache: &UsageCache,
+    quota_store: &QuotaStore,
     app_type: &AppType,
     source: Option<&TrayUsageSource>,
 ) -> Option<usize> {
-    let count = |quota: &crate::services::subscription::SubscriptionQuota| {
-        quota
-            .reset_credits
-            .as_ref()
-            .map(|credits| credits.expires_at.len())
-    };
-    match source? {
+    let key = match source? {
         TrayUsageSource::ManagedCodex(account_id) => {
-            usage_cache.with_codex_oauth(account_id, count).flatten()
+            QuotaSourceKey::account(QuotaAccountService::Codex, account_id)
         }
-        TrayUsageSource::Subscription => usage_cache.with_subscription(app_type, count).flatten(),
+        TrayUsageSource::Subscription => QuotaSourceKey::client_login(app_type.clone()),
         TrayUsageSource::ClaudeAccount(_)
         | TrayUsageSource::XaiAccount(_)
         | TrayUsageSource::AgyAccount(_)
-        | TrayUsageSource::Script => None,
-    }
+        | TrayUsageSource::Script => return None,
+    };
+    quota_store
+        .with_entry(&key, |entry| {
+            let credits = entry.raw().as_subscription()?.reset_credits.as_ref()?;
+            Some(credits.expires_at.len())
+        })
+        .flatten()
 }
 
 /// 菜单 id 里带的供应商 id：`prov:<应用>:<id>`、`nav:needs:<应用>:<id>`、`info:<应用>:blocked:<id>`。
@@ -2683,7 +2674,7 @@ fn row_provider_id<'a>(id: &'a str, app: &str) -> Option<&'a str> {
 }
 
 fn panel_rows(
-    usage_cache: &UsageCache,
+    quota_store: &QuotaStore,
     texts: &TrayTexts,
     snapshot: &AppSnapshot,
     rows: &indexmap::IndexMap<String, Provider>,
@@ -2733,7 +2724,7 @@ fn panel_rows(
                     icon: provider.icon.clone(),
                     icon_color: provider.icon_color.clone(),
                     quota: cached_usage_view(
-                        usage_cache,
+                        quota_store,
                         texts,
                         &snapshot.app,
                         provider_id,
@@ -2741,7 +2732,7 @@ fn panel_rows(
                     )
                     .map(|view| {
                         let credits =
-                            cached_reset_credits(usage_cache, &snapshot.app, source.as_ref());
+                            cached_reset_credits(quota_store, &snapshot.app, source.as_ref());
                         panel_quota(texts, &view, now, credits)
                     }),
                 })
@@ -2777,14 +2768,14 @@ pub(crate) fn collect_panel_model(app_state: &AppState) -> Result<PanelModel, Ap
     for snapshot in &snapshots {
         let app = snapshot.app.as_str();
         let providers = app_state.db.get_provider_rows(&snapshot.app)?.readable;
-        let (header, rows) = panel_rows(&app_state.usage_cache, &texts, snapshot, &providers, now);
+        let (header, rows) = panel_rows(&app_state.quota_store, &texts, snapshot, &providers, now);
         let credits = snapshot
             .current_id
             .as_deref()
             .and_then(|id| providers.get(id))
             .and_then(|provider| {
                 let source = tray_usage_source(&snapshot.app, provider);
-                cached_reset_credits(&app_state.usage_cache, &snapshot.app, source.as_ref())
+                cached_reset_credits(&app_state.quota_store, &snapshot.app, source.as_ref())
             });
         let quota = snapshot
             .quota
@@ -3735,7 +3726,7 @@ pub fn schedule_tray_refresh(app: &tauri::AppHandle) {
 }
 
 /// 并行刷新每个可见应用"在用的那家"的用量；成功 / 失败结果都通过各
-/// command 的 write-through 逻辑写入 `UsageCache`，单次标题更新由
+/// command 的 write-through 逻辑写入额度仓库，单次标题更新由
 /// `schedule_tray_refresh` 做合并。内部 10 秒节流防止鼠标悬停反复进出时
 /// 雪崩请求；互斥锁被毒化时以上次状态为准继续推进，不会永久阻塞。
 ///
@@ -3926,7 +3917,7 @@ static PANEL_SCRIPT_QUERIES: LazyLock<Mutex<HashMap<(AppType, String), std::time
 
 /// 托盘面板弹出时：子面板里每一家都写额度，不在用的那几家也要有数据。开了自动查询的脚本
 /// 供应商（余额、套餐），缓存里还没有、或距面板上次替它查已超过它自己的自动查询间隔，就在
-/// 后台补查一次——和主界面供应商卡片是同一个查询，结果写进 `UsageCache` 后面板跟着刷新。
+/// 后台补查一次——和主界面供应商卡片是同一个查询，结果写进额度仓库后面板跟着刷新。
 /// 自动查询间隔为 0（关掉了）的不查；在用的那家由 `refresh_all_usage_in_tray` 负责。
 pub(crate) async fn refresh_panel_provider_usage(app: &tauri::AppHandle) {
     use crate::commands::CopilotAuthState;
@@ -3968,9 +3959,8 @@ pub(crate) async fn refresh_panel_provider_usage(app: &tauri::AppHandle) {
             }
             let interval = std::time::Duration::from_secs(interval_minutes * 60);
             let cached = app_state
-                .usage_cache
-                .with_script(app_type, id, |_| ())
-                .is_some();
+                .quota_store
+                .contains(&QuotaSourceKey::provider(app_type.clone(), id));
             let key = (app_type.clone(), id.clone());
             let mut queried = PANEL_SCRIPT_QUERIES.lock_recover();
             let is_due = match queried.get(&key) {

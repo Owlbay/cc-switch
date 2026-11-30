@@ -7,6 +7,7 @@
 
 use crate::proxy::providers::codex_oauth_auth::{CodexOAuthError, CodexOAuthManager};
 use crate::services::model_fetch::FetchedModel;
+use crate::services::quota::{QuotaAccountService, QuotaSourceKey};
 use crate::services::subscription::{query_codex_quota, CredentialStatus, SubscriptionQuota};
 use std::sync::Arc;
 use tauri::State;
@@ -47,7 +48,10 @@ pub async fn get_codex_oauth_quota(
     // the request is in flight. Transport errors retain the last good snapshot;
     // authentication/HTTP failures replace it so the tray hides invalid quotas.
     if let Ok(quota) = &result {
-        app_state.usage_cache.put_codex_oauth(id, quota.clone());
+        app_state.quota_store.put(
+            QuotaSourceKey::account(QuotaAccountService::Codex, id),
+            quota.clone(),
+        );
         crate::tray::schedule_tray_refresh(&app);
     }
     result

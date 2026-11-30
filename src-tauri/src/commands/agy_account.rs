@@ -10,6 +10,7 @@ use tokio::sync::Mutex;
 use crate::commands::auth::map_agy_account;
 use crate::error::AppError;
 use crate::services::agy_account::AgyAccountManager;
+use crate::services::quota::{QuotaAccountService, QuotaSourceKey};
 use crate::services::subscription::SubscriptionQuota;
 
 const TOOL: &str = "agy";
@@ -124,9 +125,10 @@ pub(crate) fn remember_account_quota(
     if !crate::services::agy_account::keychain::supported() {
         return;
     }
-    app_state
-        .usage_cache
-        .put_agy_account(account_id, quota.clone());
+    app_state.quota_store.put(
+        QuotaSourceKey::account(QuotaAccountService::Agy, account_id),
+        quota.clone(),
+    );
     crate::tray::schedule_tray_refresh(app);
 }
 

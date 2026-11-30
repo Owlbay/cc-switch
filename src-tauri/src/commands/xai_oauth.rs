@@ -3,6 +3,7 @@
 use crate::proxy::providers::xai_oauth_auth::{XaiOAuthError, XaiOAuthManager};
 use crate::proxy::providers::XAI_API_BASE_URL;
 use crate::services::model_fetch::FetchedModel;
+use crate::services::quota::{QuotaAccountService, QuotaSourceKey};
 use crate::services::subscription::{CredentialStatus, SubscriptionQuota};
 use serde::Deserialize;
 use std::sync::Arc;
@@ -132,9 +133,10 @@ pub(crate) async fn query_and_cache_xai_account(
     let resolved = resolve_account_id(&*state.0.read().await, account_id).await;
     let quota = query_xai_oauth_quota_for(state, resolved.clone(), with_plan).await?;
     if let Some(account_id) = resolved {
-        app_state
-            .usage_cache
-            .put_xai_account(account_id, quota.clone());
+        app_state.quota_store.put(
+            QuotaSourceKey::account(QuotaAccountService::Xai, account_id),
+            quota.clone(),
+        );
         crate::tray::schedule_tray_refresh(app);
     }
     Ok(quota)

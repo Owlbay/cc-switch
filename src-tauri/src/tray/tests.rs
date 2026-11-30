@@ -401,10 +401,9 @@ fn copilot_proxy_without_usage_config_still_shows_quota_in_tray() {
     ));
 
     // 缓存里有 Copilot 结果时面板行 / 在用行都能读到
-    let cache = UsageCache::new();
-    cache.put_script(
-        AppType::Codex,
-        "copilot".to_string(),
+    let cache = QuotaStore::new();
+    cache.put(
+        QuotaSourceKey::provider(AppType::Codex, "copilot".to_string()),
         UsageResult {
             success: true,
             data: Some(vec![UsageData {
@@ -1005,13 +1004,13 @@ fn grok_bound_card_tray_usage_defaults_on_and_reads_its_account() {
 
 #[test]
 fn grok_bound_card_tray_quota_comes_from_the_account_cache_only() {
-    let cache = UsageCache::new();
+    let cache = QuotaStore::new();
     let texts = TrayTexts::from_language("zh");
     let source = TrayUsageSource::XaiAccount("user-1".to_string());
     // 应用级订阅缓存里有别人的额度，也不能拿来显示
     let mut other = crate::services::subscription::SubscriptionQuota::not_found("grokbuild");
     other.success = true;
-    cache.put_subscription(AppType::GrokBuild, other);
+    cache.put(QuotaSourceKey::client_login(AppType::GrokBuild), other);
     assert!(cached_usage_view(
         &cache,
         &texts,
@@ -1063,12 +1062,12 @@ fn xai_oauth_card_tray_quota_reads_its_account_cache() {
         );
     }
 
-    let cache = UsageCache::new();
+    let cache = QuotaStore::new();
     let source = tray_usage_source(&AppType::Codex, &xai_oauth_provider(Some("xai-1"), None));
     let view = || cached_usage_view(&cache, &en(), &AppType::Codex, "codex-xai", source.as_ref());
     assert_eq!(view(), None);
-    cache.put_xai_account(
-        "xai-1".to_string(),
+    cache.put(
+        QuotaSourceKey::account(QuotaAccountService::Xai, "xai-1".to_string()),
         make_quota("xai_oauth", true, vec![tier(TIER_FIVE_HOUR, 25.0)]),
     );
     assert_eq!(
@@ -1444,7 +1443,7 @@ fn claude_bound_card_tray_usage_defaults_on_and_reads_its_account() {
     );
 
     // 只读这个号的快照，不回落到默认登录的应用级缓存
-    let cache = UsageCache::new();
+    let cache = QuotaStore::new();
     let texts = en();
     let provider = claude_bound_provider(Some("acct-1"), None);
     let label = || {
@@ -1457,13 +1456,13 @@ fn claude_bound_card_tray_usage_defaults_on_and_reads_its_account() {
         ))
         .map(|(text, _)| text)
     };
-    cache.put_subscription(
-        AppType::Claude,
+    cache.put(
+        QuotaSourceKey::client_login(AppType::Claude),
         make_quota("claude", true, vec![tier(TIER_FIVE_HOUR, 99.0)]),
     );
     assert_eq!(label(), None);
-    cache.put_claude_account(
-        "acct-1".to_string(),
+    cache.put(
+        QuotaSourceKey::account(QuotaAccountService::Claude, "acct-1".to_string()),
         make_quota("claude", true, vec![tier(TIER_FIVE_HOUR, 25.0)]),
     );
     assert_eq!(label().as_deref(), Some("5-hour 75% left"));
@@ -1567,7 +1566,7 @@ fn managed_account_changes_invalidate_native_menu_status() {
 
 #[test]
 fn managed_codex_tray_uses_bound_account_after_switch_or_rebind() {
-    let cache = UsageCache::new();
+    let cache = QuotaStore::new();
     let texts = en();
     let first = codex_provider(Some("account-1"), Some(true));
     let mut second = codex_provider(Some("account-2"), Some(true));
@@ -1582,25 +1581,24 @@ fn managed_codex_tray_uses_bound_account_after_switch_or_rebind() {
         ))
         .map(|(text, _)| text)
     };
-    cache.put_subscription(
-        AppType::Codex,
+    cache.put(
+        QuotaSourceKey::client_login(AppType::Codex),
         make_quota("codex", true, vec![tier(TIER_FIVE_HOUR, 99.0)]),
     );
-    cache.put_script(
-        AppType::Codex,
-        first.id.clone(),
+    cache.put(
+        QuotaSourceKey::provider(AppType::Codex, first.id.clone()),
         usage_result(true, vec![usage_data(Some(TIER_FIVE_HOUR), 99.0)]),
     );
     // Neither CLI nor stale provider-scoped data may fill an account miss.
     assert_eq!(label(&first), None);
-    cache.put_codex_oauth(
-        "account-1".to_string(),
+    cache.put(
+        QuotaSourceKey::account(QuotaAccountService::Codex, "account-1".to_string()),
         make_quota("codex_oauth", true, vec![tier(TIER_FIVE_HOUR, 12.0)]),
     );
     assert_eq!(label(&first).as_deref(), Some("5-hour 88% left"));
     assert_eq!(label(&second), None);
-    cache.put_codex_oauth(
-        "account-2".to_string(),
+    cache.put(
+        QuotaSourceKey::account(QuotaAccountService::Codex, "account-2".to_string()),
         make_quota("codex_oauth", true, vec![tier(TIER_FIVE_HOUR, 25.0)]),
     );
     assert_eq!(label(&second).as_deref(), Some("5-hour 75% left"));
@@ -1608,8 +1606,8 @@ fn managed_codex_tray_uses_bound_account_after_switch_or_rebind() {
     second.id = first.id.clone();
     assert_eq!(label(&second).as_deref(), Some("5-hour 75% left"));
     // A late response for the previous account cannot overwrite this label.
-    cache.put_codex_oauth(
-        "account-1".to_string(),
+    cache.put(
+        QuotaSourceKey::account(QuotaAccountService::Codex, "account-1".to_string()),
         make_quota("codex_oauth", true, vec![tier(TIER_FIVE_HOUR, 40.0)]),
     );
     assert_eq!(label(&second).as_deref(), Some("5-hour 75% left"));
@@ -1618,8 +1616,8 @@ fn managed_codex_tray_uses_bound_account_after_switch_or_rebind() {
     let disabled = codex_provider(Some("account-2"), Some(false));
     assert_eq!(label(&disabled), None);
     assert_eq!(label(&second).as_deref(), Some("5-hour 75% left"));
-    cache.put_codex_oauth(
-        "account-2".to_string(),
+    cache.put(
+        QuotaSourceKey::account(QuotaAccountService::Codex, "account-2".to_string()),
         SubscriptionQuota::error(
             "codex_oauth",
             CredentialStatus::Expired,
@@ -1636,15 +1634,15 @@ fn managed_codex_tray_uses_bound_account_after_switch_or_rebind() {
 
 #[test]
 fn native_codex_tray_still_uses_cli_subscription() {
-    let cache = UsageCache::new();
+    let cache = QuotaStore::new();
     let mut native = codex_provider(None, Some(true));
     native.id = crate::database::CODEX_OFFICIAL_PROVIDER_ID.to_string();
-    cache.put_codex_oauth(
-        "account-1".to_string(),
+    cache.put(
+        QuotaSourceKey::account(QuotaAccountService::Codex, "account-1".to_string()),
         make_quota("codex_oauth", true, vec![tier(TIER_FIVE_HOUR, 12.0)]),
     );
-    cache.put_subscription(
-        AppType::Codex,
+    cache.put(
+        QuotaSourceKey::client_login(AppType::Codex),
         make_quota("codex", true, vec![tier(TIER_FIVE_HOUR, 25.0)]),
     );
     assert_eq!(
@@ -1663,7 +1661,7 @@ fn native_codex_tray_still_uses_cli_subscription() {
 
 #[test]
 fn cli_subscription_tray_reads_the_cache_the_card_writes() {
-    let cache = UsageCache::new();
+    let cache = QuotaStore::new();
     let native = codex_provider(None, Some(true));
     assert_eq!(
         tray_usage_source(&AppType::Claude, &native),
@@ -1672,14 +1670,13 @@ fn cli_subscription_tray_reads_the_cache_the_card_writes() {
     let view = || usage_view(&cache, &en(), &AppType::Claude, &native, &native.id);
 
     // 脚本缓存里的同供应商结果不能盖住订阅缓存。
-    cache.put_script(
-        AppType::Claude,
-        native.id.clone(),
+    cache.put(
+        QuotaSourceKey::provider(AppType::Claude, native.id.clone()),
         usage_result(true, vec![usage_data(Some(TIER_FIVE_HOUR), 99.0)]),
     );
     assert_eq!(view(), None);
-    cache.put_subscription(
-        AppType::Claude,
+    cache.put(
+        QuotaSourceKey::client_login(AppType::Claude),
         SubscriptionQuota::error(
             "claude",
             CredentialStatus::RefreshPending,
@@ -1690,8 +1687,8 @@ fn cli_subscription_tray_reads_the_cache_the_card_writes() {
         view(),
         Some(QuotaView::Failed(QuotaFailure::TokenRefreshPending))
     );
-    cache.put_subscription(
-        AppType::Claude,
+    cache.put(
+        QuotaSourceKey::client_login(AppType::Claude),
         make_quota("claude", true, vec![tier(TIER_FIVE_HOUR, 25.0)]),
     );
     assert_eq!(
@@ -2704,5 +2701,35 @@ fn indicator_update_skips_initial_default_tooltip_and_tracks_problem_transitions
     assert_eq!(
         plan_indicator_update(&mut mac_applied, true, String::new(), false),
         (true, false)
+    );
+}
+
+#[test]
+fn tray_sources_map_to_their_own_quota_keys() {
+    let key = |source| quota_source_key(&AppType::Codex, "pid", &source);
+    let id = || "same".to_string();
+    assert_eq!(
+        key(TrayUsageSource::ManagedCodex(id())),
+        QuotaSourceKey::account(QuotaAccountService::Codex, "same")
+    );
+    assert_eq!(
+        key(TrayUsageSource::ClaudeAccount(id())),
+        QuotaSourceKey::account(QuotaAccountService::Claude, "same")
+    );
+    assert_eq!(
+        key(TrayUsageSource::XaiAccount(id())),
+        QuotaSourceKey::account(QuotaAccountService::Xai, "same")
+    );
+    assert_eq!(
+        key(TrayUsageSource::AgyAccount(id())),
+        QuotaSourceKey::account(QuotaAccountService::Agy, "same")
+    );
+    assert_eq!(
+        key(TrayUsageSource::Subscription),
+        QuotaSourceKey::client_login(AppType::Codex)
+    );
+    assert_eq!(
+        key(TrayUsageSource::Script),
+        QuotaSourceKey::provider(AppType::Codex, "pid")
     );
 }

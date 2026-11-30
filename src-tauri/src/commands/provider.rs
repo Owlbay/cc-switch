@@ -10,6 +10,7 @@ use crate::error::AppError;
 use crate::provider::{ClaudeDesktopMode, Provider, ProviderMeta};
 use crate::provider_kind::ProviderKind;
 use crate::services::provider::{agy_direct, EditorSave, EditorView};
+use crate::services::quota::QuotaSourceKey;
 use crate::services::{
     EndpointLatency, ProviderService, ProviderSortUpdate, SpeedtestService, SwitchResult,
 };
@@ -590,7 +591,7 @@ pub async fn queryProviderUsage(
     let app_type = AppType::from_str(&app)?;
     // inner 可能以两种形式失败：
     //   1) 返回 Ok(UsageResult { success: false, .. }) —— 确定性失败（401、脚本
-    //      报错、未知供应商等）。写进 UsageCache 并刷新托盘，让
+    //      报错、未知供应商等）。写进额度仓库并刷新托盘，让
     //      format_script_summary 的 success 守卫生效、suffix 自然消失。
     //   2) 返回 Err(String) —— 瞬时传输失败（网络/超时）及 DB/Copilot fetch 等。
     //      不写失败快照、不 emit：保留上一份托盘快照，与前端 react-query reject
@@ -614,9 +615,10 @@ pub async fn queryProviderUsage(
         if let Err(e) = app_handle.emit("usage-cache-updated", payload) {
             log::error!("emit usage-cache-updated (script) 失败: {e}");
         }
-        state
-            .usage_cache
-            .put_script(app_type, providerId, snapshot.clone());
+        state.quota_store.put(
+            QuotaSourceKey::provider(app_type, providerId),
+            snapshot.clone(),
+        );
         crate::tray::schedule_tray_refresh(&app_handle);
     }
     inner

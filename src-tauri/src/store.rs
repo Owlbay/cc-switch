@@ -1,7 +1,8 @@
 use crate::database::Database;
 use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
 use crate::proxy::providers::xai_oauth_auth::XaiOAuthManager;
-use crate::services::{ProxyService, UsageCache};
+use crate::services::quota::QuotaStore;
+use crate::services::ProxyService;
 use std::sync::Arc;
 
 /// 全局应用状态
@@ -9,7 +10,8 @@ use std::sync::Arc;
 pub struct AppState {
     pub db: Arc<Database>,
     pub proxy_service: ProxyService,
-    pub usage_cache: Arc<UsageCache>,
+    /// 额度快照仓库：各额度查询命令写、托盘读
+    pub quota_store: Arc<QuotaStore>,
     // 内部已使用细粒度锁（accounts/access_tokens/refresh_locks），所有方法均为
     // `&self`，无需外层 RwLock；避免持有粗粒度锁跨网络刷新导致的连锁阻塞。
     pub codex_oauth_manager: Arc<CodexOAuthManager>,
@@ -30,7 +32,7 @@ impl AppState {
         Self {
             db,
             proxy_service,
-            usage_cache: Arc::new(UsageCache::new()),
+            quota_store: Arc::new(QuotaStore::new()),
             codex_oauth_manager,
             xai_oauth_manager,
         }

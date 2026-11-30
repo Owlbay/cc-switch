@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use crate::services::claude_account::ClaudeAccountManager;
+use crate::services::quota::{QuotaAccountService, QuotaSourceKey};
 
 pub struct ClaudeAccountState(pub Arc<ClaudeAccountManager>);
 
@@ -35,9 +36,10 @@ pub async fn get_claude_account_quota(
     )
     .await;
     if let Ok(quota) = &result {
-        app_state
-            .usage_cache
-            .put_claude_account(account_id, quota.quota.clone());
+        app_state.quota_store.put(
+            QuotaSourceKey::account(QuotaAccountService::Claude, account_id),
+            quota.quota.clone(),
+        );
         crate::tray::schedule_tray_refresh(&app);
     }
     result
