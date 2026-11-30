@@ -18,6 +18,7 @@ describe("APP_SPECS matches the backend AppType::spec", () => {
       routeMode: caps.routeMode,
       stack: caps.stack,
       sessionUsage: caps.sessionUsage,
+      officialSubscription: caps.officialSubscription,
     }).toEqual(spec);
   });
 });

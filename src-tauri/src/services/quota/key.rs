@@ -12,6 +12,11 @@ pub enum QuotaAccountService {
     Claude,
     Xai,
     Agy,
+    /// GitHub Copilot 账号：Copilot 反代卡、Copilot CLI 官方卡
+    Copilot,
+    Kimi,
+    Codebuddy,
+    Workbuddy,
 }
 
 /// 额度来源键。同一个账号只对应一个键；绑了账号的卡读不到自己的键时不回退到别的键（#7267）。

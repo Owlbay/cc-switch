@@ -57,6 +57,8 @@ export const handlers = [
     return success(getProviders(app));
   }),
 
+  // 额度来源由后端解析；默认每张卡都不查额度，要画额度区的测试自己往查询缓存里放来源
+  http.post(`${TAURI_ENDPOINT}/get_provider_quota_sources`, () => success({})),
   http.post(`${TAURI_ENDPOINT}/get_unreadable_providers`, () => success([])),
   http.post(`${TAURI_ENDPOINT}/get_unreadable_mcp_servers`, () => success([])),
 

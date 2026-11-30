@@ -6,7 +6,9 @@ import { ProviderCard } from "@/components/providers/ProviderCard";
 import type { TemplateType } from "@/config/constants";
 import { usageKeys } from "@/lib/query/usage";
 import type { Provider } from "@/types";
+import type { ProviderQuotaSource } from "@/lib/api/subscription";
 import { createTestQueryClient } from "../utils/testQueryClient";
+import { quotaSource, seedQuotaSource } from "../utils/quotaSource";
 
 vi.mock("@/components/providers/ProviderActions", () => ({
   ProviderActions: () => null,
@@ -25,6 +27,27 @@ vi.mock("@/components/CopilotQuotaFooter", () => ({
 vi.mock("@/lib/query/failover", () => ({
   useProviderHealth: () => ({ data: undefined }),
 }));
+
+/** 后端对这张卡解析出的额度来源（同 `quota::resolve`）。 */
+function resolvedSource(
+  official: boolean,
+  templateType: TemplateType,
+  enabled: boolean,
+): ProviderQuotaSource | null {
+  if (templateType === "github_copilot") {
+    return quotaSource({ kind: "copilot", accountId: null });
+  }
+  if (!enabled) return null;
+  if (official) {
+    // 官方卡只查官方订阅额度，不跑第三方脚本
+    return templateType === "official_subscription"
+      ? quotaSource({ kind: "clientLogin" }, 0)
+      : null;
+  }
+  const multiPlan =
+    templateType !== "official_subscription" && templateType !== "token_plan";
+  return quotaSource({ kind: "script", multiPlan }, 0);
+}
 
 function renderCard({
   official = false,
@@ -47,6 +70,12 @@ function renderCard({
     },
   };
   const queryClient = createTestQueryClient();
+  seedQuotaSource(
+    queryClient,
+    "claude",
+    provider.id,
+    resolvedSource(official, templateType, enabled),
+  );
   // A disabled React Query observer still receives existing cache entries.
   queryClient.setQueryData(usageKeys.script(provider.id, "claude"), {
     success: true,

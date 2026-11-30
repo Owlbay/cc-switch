@@ -10,10 +10,49 @@ export type QuotaSourceKey =
   | { kind: "clientLogin"; app: string }
   | {
       kind: "account";
-      service: "codex" | "claude" | "xai" | "agy";
+      service: QuotaAccountService;
       accountId: string;
     }
   | { kind: "provider"; app: string; providerId: string };
+
+export type QuotaAccountService =
+  | "codex"
+  | "claude"
+  | "xai"
+  | "agy"
+  | "copilot"
+  | "kimi"
+  | "codebuddy"
+  | "workbuddy";
+
+/**
+ * 用哪种方式展示这份额度（同后端 `QuotaDisplay`）。`accountId` 是卡上绑定的账号；
+ * 为 null 表示没绑，跟授权中心的默认账号。
+ */
+export type QuotaDisplay =
+  | { kind: "copilotCli" }
+  | { kind: "copilot"; accountId: string | null }
+  | { kind: "codexAccount"; accountId: string | null }
+  | { kind: "xaiAccount"; accountId: string | null }
+  | { kind: "workbuddy" }
+  | { kind: "codebuddy"; accountId: string | null }
+  | { kind: "kimi"; accountId: string }
+  | { kind: "claudeAccount"; accountId: string }
+  | { kind: "agyAccount"; accountId: string }
+  | { kind: "clientLogin" }
+  | { kind: "script"; multiPlan: boolean };
+
+/** 一张供应商卡的额度来源，由后端 `quota::resolve` 解析（同后端 `QuotaSource`）。 */
+export interface ProviderQuotaSource {
+  /** 快照在后端仓库里的键；额度属于授权中心的账号、但还定不出是哪个号时为 null */
+  key: QuotaSourceKey | null;
+  display: QuotaDisplay;
+  /** 传给额度组件的自动查询间隔（分钟）；null 表示用组件自己的默认 */
+  autoQueryMinutes: number | null;
+}
+
+/** 一个应用下 `providerId → 额度来源`；null 表示这张卡不查额度。 */
+export type ProviderQuotaSources = Record<string, ProviderQuotaSource | null>;
 
 export type QuotaFailureKind =
   | "loginExpired"
@@ -78,6 +117,8 @@ export const subscriptionApi = {
     apiKey: string,
   ): Promise<import("@/types").UsageResult> =>
     invoke("get_balance", { baseUrl, apiKey }),
+  getProviderQuotaSources: (app: string): Promise<ProviderQuotaSources> =>
+    invoke("get_provider_quota_sources", { app }),
   /** 诊断用：后端额度仓库里现在有哪些快照（不带原始结果）。 */
   getQuotaStoreSnapshot: (): Promise<QuotaEntrySummary[]> =>
     invoke("quota_store_snapshot"),

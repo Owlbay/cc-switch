@@ -639,6 +639,29 @@ pub fn labels_on_disk(data_dir: &std::path::Path) -> (HashMap<String, String>, O
     (labels, default_id)
 }
 
+/// 磁盘账号表里用户名和域名都对得上的账号 id（不分大小写，同授权中心按 Copilot CLI 当前登录
+/// 找账号的口径）。
+pub fn account_id_on_disk(
+    data_dir: &std::path::Path,
+    login: &str,
+    github_domain: &str,
+) -> Option<String> {
+    let content = fs::read_to_string(data_dir.join("copilot_auth.json")).ok()?;
+    let store = serde_json::from_str::<CopilotAuthStore>(&content).ok()?;
+    if store.version < 2 {
+        return None;
+    }
+    store
+        .accounts
+        .values()
+        .map(GitHubAccount::from)
+        .find(|account| {
+            account.login.eq_ignore_ascii_case(login)
+                && account.github_domain.eq_ignore_ascii_case(github_domain)
+        })
+        .map(|account| account.id)
+}
+
 type CopilotModelCache = HashMap<(String, &'static str), Vec<CopilotModel>>;
 
 /// Copilot 认证管理器（支持多账号）

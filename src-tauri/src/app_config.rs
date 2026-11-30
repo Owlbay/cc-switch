@@ -361,6 +361,8 @@ pub struct AppSpec {
     /// 有会话日志导入器，用量页能看到它的用量（导入器登记在
     /// `services::session_usage::session_importer`，两边由测试对齐）
     pub session_usage: bool,
+    /// 官方卡能查订阅额度（`get_subscription_quota`）；额度来源解析靠它决定官方卡有没有额度可查
+    pub official_subscription: bool,
 }
 
 impl AppType {
@@ -374,6 +376,7 @@ impl AppType {
                 route_mode: true,
                 stack: true,
                 session_usage: true,
+                official_subscription: true,
             },
             AppType::ClaudeDesktop => AppSpec {
                 id: "claude-desktop",
@@ -382,6 +385,7 @@ impl AppType {
                 route_mode: true,
                 stack: true,
                 session_usage: false,
+                official_subscription: false,
             },
             AppType::Codex => AppSpec {
                 id: "codex",
@@ -390,6 +394,7 @@ impl AppType {
                 route_mode: true,
                 stack: true,
                 session_usage: true,
+                official_subscription: true,
             },
             AppType::Gemini => AppSpec {
                 id: "gemini",
@@ -398,6 +403,7 @@ impl AppType {
                 route_mode: true,
                 stack: false,
                 session_usage: true,
+                official_subscription: true,
             },
             AppType::GrokBuild => AppSpec {
                 id: "grokbuild",
@@ -406,6 +412,7 @@ impl AppType {
                 route_mode: true,
                 stack: false,
                 session_usage: true,
+                official_subscription: true,
             },
             AppType::OpenCode => AppSpec {
                 id: "opencode",
@@ -414,6 +421,7 @@ impl AppType {
                 route_mode: false,
                 stack: false,
                 session_usage: true,
+                official_subscription: false,
             },
             AppType::OpenClaw => AppSpec {
                 id: "openclaw",
@@ -422,6 +430,7 @@ impl AppType {
                 route_mode: false,
                 stack: false,
                 session_usage: false,
+                official_subscription: false,
             },
             AppType::Hermes => AppSpec {
                 id: "hermes",
@@ -430,6 +439,7 @@ impl AppType {
                 route_mode: false,
                 stack: false,
                 session_usage: false,
+                official_subscription: false,
             },
             AppType::Pi => AppSpec {
                 id: "pi",
@@ -438,6 +448,7 @@ impl AppType {
                 route_mode: false,
                 stack: false,
                 session_usage: true,
+                official_subscription: false,
             },
             AppType::Mcode => AppSpec {
                 id: "mcode",
@@ -446,6 +457,7 @@ impl AppType {
                 route_mode: false,
                 stack: false,
                 session_usage: true,
+                official_subscription: false,
             },
             AppType::Kimi => AppSpec {
                 id: "kimi",
@@ -454,6 +466,7 @@ impl AppType {
                 route_mode: false,
                 stack: false,
                 session_usage: true,
+                official_subscription: false,
             },
             AppType::Dsh => AppSpec {
                 id: "dsh",
@@ -462,6 +475,7 @@ impl AppType {
                 route_mode: false,
                 stack: false,
                 session_usage: true,
+                official_subscription: false,
             },
             AppType::Agy => AppSpec {
                 id: "agy",
@@ -470,6 +484,7 @@ impl AppType {
                 route_mode: true,
                 stack: true,
                 session_usage: true,
+                official_subscription: true,
             },
             AppType::Omp => AppSpec {
                 id: "omp",
@@ -478,6 +493,7 @@ impl AppType {
                 route_mode: false,
                 stack: false,
                 session_usage: true,
+                official_subscription: false,
             },
             AppType::Copilot => AppSpec {
                 id: "copilot",
@@ -486,6 +502,7 @@ impl AppType {
                 route_mode: false,
                 stack: false,
                 session_usage: true,
+                official_subscription: false,
             },
             AppType::WorkBuddy => AppSpec {
                 id: "workbuddy",
@@ -494,6 +511,7 @@ impl AppType {
                 route_mode: false,
                 stack: false,
                 session_usage: true,
+                official_subscription: false,
             },
             AppType::Codebuddy => AppSpec {
                 id: "codebuddy",
@@ -502,6 +520,7 @@ impl AppType {
                 route_mode: false,
                 stack: false,
                 session_usage: true,
+                official_subscription: false,
             },
             AppType::ZCode => AppSpec {
                 id: "zcode",
@@ -510,6 +529,7 @@ impl AppType {
                 route_mode: false,
                 stack: false,
                 session_usage: true,
+                official_subscription: false,
             },
         }
     }

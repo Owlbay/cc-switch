@@ -161,14 +161,6 @@ impl Provider {
             .unwrap_or(false)
     }
 
-    pub fn has_usage_script_enabled(&self) -> bool {
-        self.meta
-            .as_ref()
-            .and_then(|m| m.usage_script.as_ref())
-            .map(|s| s.enabled)
-            .unwrap_or(false)
-    }
-
     /// Resolve `(base_url, api_key)` for usage queries (native balance /
     /// coding-plan and the JS-script `{{apiKey}}`/`{{baseUrl}}` fallback)
     /// from the stored provider config.

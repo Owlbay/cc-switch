@@ -5,7 +5,8 @@
     "localProxy": true,
     "routeMode": true,
     "stack": true,
-    "sessionUsage": true
+    "sessionUsage": true,
+    "officialSubscription": true
   },
   {
     "id": "claude-desktop",
@@ -13,7 +14,8 @@
     "localProxy": false,
     "routeMode": true,
     "stack": true,
-    "sessionUsage": false
+    "sessionUsage": false,
+    "officialSubscription": false
   },
   {
     "id": "codex",
@@ -21,7 +23,8 @@
     "localProxy": true,
     "routeMode": true,
     "stack": true,
-    "sessionUsage": true
+    "sessionUsage": true,
+    "officialSubscription": true
   },
   {
     "id": "gemini",
@@ -29,7 +32,8 @@
     "localProxy": true,
     "routeMode": true,
     "stack": false,
-    "sessionUsage": true
+    "sessionUsage": true,
+    "officialSubscription": true
   },
   {
     "id": "grokbuild",
@@ -37,7 +41,8 @@
     "localProxy": true,
     "routeMode": true,
     "stack": false,
-    "sessionUsage": true
+    "sessionUsage": true,
+    "officialSubscription": true
   },
   {
     "id": "opencode",
@@ -45,7 +50,8 @@
     "localProxy": false,
     "routeMode": false,
     "stack": false,
-    "sessionUsage": true
+    "sessionUsage": true,
+    "officialSubscription": false
   },
   {
     "id": "openclaw",
@@ -53,7 +59,8 @@
     "localProxy": false,
     "routeMode": false,
     "stack": false,
-    "sessionUsage": false
+    "sessionUsage": false,
+    "officialSubscription": false
   },
   {
     "id": "hermes",
@@ -61,7 +68,8 @@
     "localProxy": false,
     "routeMode": false,
     "stack": false,
-    "sessionUsage": false
+    "sessionUsage": false,
+    "officialSubscription": false
   },
   {
     "id": "pi",
@@ -69,7 +77,8 @@
     "localProxy": false,
     "routeMode": false,
     "stack": false,
-    "sessionUsage": true
+    "sessionUsage": true,
+    "officialSubscription": false
   },
   {
     "id": "mcode",
@@ -77,7 +86,8 @@
     "localProxy": false,
     "routeMode": false,
     "stack": false,
-    "sessionUsage": true
+    "sessionUsage": true,
+    "officialSubscription": false
   },
   {
     "id": "kimi",
@@ -85,7 +95,8 @@
     "localProxy": false,
     "routeMode": false,
     "stack": false,
-    "sessionUsage": true
+    "sessionUsage": true,
+    "officialSubscription": false
   },
   {
     "id": "dsh",
@@ -93,7 +104,8 @@
     "localProxy": false,
     "routeMode": false,
     "stack": false,
-    "sessionUsage": true
+    "sessionUsage": true,
+    "officialSubscription": false
   },
   {
     "id": "agy",
@@ -101,7 +113,8 @@
     "localProxy": true,
     "routeMode": true,
     "stack": true,
-    "sessionUsage": true
+    "sessionUsage": true,
+    "officialSubscription": true
   },
   {
     "id": "omp",
@@ -109,7 +122,8 @@
     "localProxy": false,
     "routeMode": false,
     "stack": false,
-    "sessionUsage": true
+    "sessionUsage": true,
+    "officialSubscription": false
   },
   {
     "id": "copilot",
@@ -117,7 +131,8 @@
     "localProxy": false,
     "routeMode": false,
     "stack": false,
-    "sessionUsage": true
+    "sessionUsage": true,
+    "officialSubscription": false
   },
   {
     "id": "workbuddy",
@@ -125,7 +140,8 @@
     "localProxy": false,
     "routeMode": false,
     "stack": false,
-    "sessionUsage": true
+    "sessionUsage": true,
+    "officialSubscription": false
   },
   {
     "id": "codebuddy",
@@ -133,7 +149,8 @@
     "localProxy": false,
     "routeMode": false,
     "stack": false,
-    "sessionUsage": true
+    "sessionUsage": true,
+    "officialSubscription": false
   },
   {
     "id": "zcode",
@@ -141,6 +158,7 @@
     "localProxy": false,
     "routeMode": false,
     "stack": false,
-    "sessionUsage": true
+    "sessionUsage": true,
+    "officialSubscription": false
   }
 ]

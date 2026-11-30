@@ -20,6 +20,7 @@ import { ProviderCard } from "@/components/providers/ProviderCard";
 import { usageApi, type AppId } from "@/lib/api";
 import type { Provider } from "@/types";
 import { createTestQueryClient } from "../utils/testQueryClient";
+import { quotaSource, seedQuotaSource } from "../utils/quotaSource";
 
 vi.mock("@/components/ProviderIcon", () => ({ ProviderIcon: () => null }));
 vi.mock("@/components/quota/useQuotaDisplay", () => ({
@@ -84,6 +85,15 @@ describe.each(["footer", "collapsed card"] as const)(
         },
       };
 
+      // 后端对这张第三方卡解析出的来源：开着用量脚本就按脚本查，间隔是卡上存的
+      seedQuotaSource(
+        client,
+        appId,
+        provider.id,
+        enabled
+          ? quotaSource({ kind: "script", multiPlan: true }, interval ?? 0)
+          : null,
+      );
       render(
         <QueryClientProvider client={client}>
           {view === "footer" ? (

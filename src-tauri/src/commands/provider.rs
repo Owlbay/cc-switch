@@ -10,7 +10,9 @@ use crate::error::AppError;
 use crate::provider::{ClaudeDesktopMode, Provider, ProviderMeta};
 use crate::provider_kind::ProviderKind;
 use crate::services::provider::{agy_direct, EditorSave, EditorView};
-use crate::services::quota::QuotaSourceKey;
+use crate::services::quota::{
+    self, QuotaDisplay, QuotaRaw, QuotaRuntime, QuotaSource, QuotaSourceKey,
+};
 use crate::services::{
     EndpointLatency, ProviderService, ProviderSortUpdate, SpeedtestService, SwitchResult,
 };
@@ -578,6 +580,29 @@ pub(crate) fn suggested_claude_desktop_routes(
     (!routes.is_empty()).then_some(routes)
 }
 
+/// 这个应用下每张供应商卡的额度来源（`null` 表示这张卡不查额度）。来源只在后端解析：
+/// 卡片的额度区、套餐后缀都按这份结果画，和托盘用的是同一个 `quota::resolve`。
+#[tauri::command]
+pub async fn get_provider_quota_sources(
+    state: State<'_, AppState>,
+    app: String,
+) -> Result<IndexMap<String, Option<QuotaSource>>, String> {
+    let app_type = AppType::from_str(&app)?;
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // 和 `get_providers` 读同一份列表：Kimi 等应用的卡片是和原生配置合并出来的
+        let providers =
+            ProviderService::list(&state, app_type.clone()).map_err(|e| e.to_string())?;
+        let runtime = QuotaRuntime::load();
+        Ok(providers
+            .iter()
+            .map(|(id, provider)| (id.clone(), quota::resolve(&app_type, provider, &runtime)))
+            .collect())
+    })
+    .await
+    .map_err(|e| format!("读取额度来源任务失败: {e}"))?
+}
+
 #[allow(non_snake_case)]
 #[tauri::command]
 pub async fn queryProviderUsage(
@@ -597,31 +622,61 @@ pub async fn queryProviderUsage(
     //      不写失败快照、不 emit：保留上一份托盘快照，与前端 react-query reject
     //      保留上次 data 的语义一致；否则失败快照会经 useUsageCacheBridge 盲写
     //      回 query 缓存，抹掉 reject 本该保留的旧值。
-    let inner = query_provider_usage_inner(
+    let outcome = query_provider_usage_inner(
         &state,
         &copilot_state,
         &xai_state,
         app_type.clone(),
         &providerId,
     )
-    .await;
-    if let Ok(snapshot) = &inner {
-        let payload = serde_json::json!({
-            "kind": "script",
-            "appType": app_type.as_str(),
-            "providerId": &providerId,
-            "data": snapshot,
-        });
-        if let Err(e) = app_handle.emit("usage-cache-updated", payload) {
-            log::error!("emit usage-cache-updated (script) 失败: {e}");
-        }
-        state.quota_store.put(
-            QuotaSourceKey::provider(app_type, providerId),
-            snapshot.clone(),
-        );
-        crate::tray::schedule_tray_refresh(&app_handle);
+    .await?;
+    let payload = serde_json::json!({
+        "kind": "script",
+        "appType": app_type.as_str(),
+        "providerId": &providerId,
+        "data": &outcome.result,
+    });
+    if let Err(e) = app_handle.emit("usage-cache-updated", payload) {
+        log::error!("emit usage-cache-updated (script) 失败: {e}");
     }
-    inner
+    if let Some((key, raw)) = outcome.snapshot {
+        state.quota_store.put(key, raw);
+    }
+    crate::tray::schedule_tray_refresh(&app_handle);
+    Ok(outcome.result)
+}
+
+/// 一次脚本路径查询的结果，和它该写进额度仓库的快照。
+struct UsageQueryOutcome {
+    result: crate::provider::UsageResult,
+    /// `None`：这张卡的额度归它自己的账号 / 客户端登录命令写，脚本路径的结果不另存一份
+    snapshot: Option<(QuotaSourceKey, QuotaRaw)>,
+}
+
+/// 脚本路径查到的结果写进仓库的哪个键：和托盘读的是同一个，由来源解析决定。
+/// - Copilot 反代卡经这条路径取数，按 Copilot 账号存；
+/// - 官方订阅模板替授权中心的 xAI 账号查到的原始额度按 xAI 账号存；
+/// - 其余归官方账号 / 客户端登录的卡不在这里写；
+/// - 第三方余额 / 套餐 / 自定义脚本，以及不查额度的卡，按供应商存。
+fn usage_snapshot(
+    app_type: &AppType,
+    provider_id: &str,
+    source: Option<QuotaSource>,
+    result: &crate::provider::UsageResult,
+    xai_account_quota: Option<crate::services::subscription::SubscriptionQuota>,
+) -> Option<(QuotaSourceKey, QuotaRaw)> {
+    let script_result = |key| Some((key, QuotaRaw::from(result.clone())));
+    let Some(source) = source else {
+        return script_result(QuotaSourceKey::provider(app_type.clone(), provider_id));
+    };
+    match (source.display, source.key?) {
+        (QuotaDisplay::Copilot { .. } | QuotaDisplay::Script { .. }, key) => script_result(key),
+        (_, key @ QuotaSourceKey::Provider { .. }) => script_result(key),
+        (QuotaDisplay::XaiAccount { .. }, key) => {
+            xai_account_quota.map(|quota| (key, QuotaRaw::from(quota)))
+        }
+        _ => None,
+    }
 }
 
 /// Resolve `(base_url, api_key)` for native usage queries, delegating to the
@@ -674,7 +729,7 @@ async fn query_provider_usage_inner(
     xai_state: &XaiOAuthState,
     app_type: AppType,
     provider_id: &str,
-) -> Result<crate::provider::UsageResult, String> {
+) -> Result<UsageQueryOutcome, String> {
     // 从数据库读取供应商信息，检查特殊模板类型
     let providers = state
         .db
@@ -683,6 +738,33 @@ async fn query_provider_usage_inner(
     let provider = providers
         .get(provider_id)
         .map_err(|e| format!("Failed to get providers: {e}"))?;
+    let source =
+        provider.and_then(|provider| quota::resolve(&app_type, provider, &QuotaRuntime::load()));
+    let mut xai_account_quota = None;
+    let result = query_usage_for(
+        state,
+        copilot_state,
+        xai_state,
+        &app_type,
+        provider_id,
+        provider,
+        &mut xai_account_quota,
+    )
+    .await?;
+    let snapshot = usage_snapshot(&app_type, provider_id, source, &result, xai_account_quota);
+    Ok(UsageQueryOutcome { result, snapshot })
+}
+
+/// `xai_account_quota`：官方订阅模板替授权中心的 xAI 账号查到额度时，带回原始结果。
+async fn query_usage_for(
+    state: &AppState,
+    copilot_state: &CopilotAuthState,
+    xai_state: &XaiOAuthState,
+    app_type: &AppType,
+    provider_id: &str,
+    provider: Option<&Provider>,
+    xai_account_quota: &mut Option<crate::services::subscription::SubscriptionQuota>,
+) -> Result<crate::provider::UsageResult, String> {
     let usage_script = provider
         .and_then(|p| p.meta.as_ref())
         .and_then(|m| m.usage_script.as_ref());
@@ -693,7 +775,7 @@ async fn query_provider_usage_inner(
     // ── GitHub Copilot 专用路径 ──
     // 新建的 Copilot 反代卡不存用量配置（入口已隐藏），按卡认；托盘按同一规则查它（#10106）。
     let copilot_proxy =
-        app_type != AppType::Copilot && provider.is_some_and(|p| p.is_github_copilot());
+        *app_type != AppType::Copilot && provider.is_some_and(|p| p.is_github_copilot());
     if template_type == TEMPLATE_TYPE_GITHUB_COPILOT || copilot_proxy {
         let copilot_account_id = provider
             .and_then(|p| p.meta.as_ref())
@@ -731,8 +813,7 @@ async fn query_provider_usage_inner(
 
     // ── Coding Plan 专用路径 ──
     if template_type == TEMPLATE_TYPE_TOKEN_PLAN {
-        let (base_url, api_key) =
-            resolve_coding_plan_credentials(&app_type, provider, usage_script);
+        let (base_url, api_key) = resolve_coding_plan_credentials(app_type, provider, usage_script);
 
         // 火山方舟用账号 AK/SK 签名查询用量（存于 usage_script，与推理 api_key 分离）；
         // 其他供应商为 None，service 层沿用 api_key。
@@ -839,7 +920,7 @@ async fn query_provider_usage_inner(
     // ── 官方余额查询路径 ──
     if template_type == TEMPLATE_TYPE_BALANCE {
         // 按 app 区分的凭据存储格式提取 Base URL 与 API Key
-        let (base_url, api_key) = resolve_native_credentials(&app_type, provider);
+        let (base_url, api_key) = resolve_native_credentials(app_type, provider);
 
         return crate::services::balance::get_balance(&base_url, &api_key)
             .await
@@ -872,8 +953,11 @@ async fn query_provider_usage_inner(
             _ => None,
         };
         let quota = if let Some(account_id) = xai_account {
-            crate::commands::xai_oauth::query_xai_oauth_quota_for(xai_state, account_id, false)
-                .await?
+            let quota =
+                crate::commands::xai_oauth::query_xai_oauth_quota_for(xai_state, account_id, false)
+                    .await?;
+            *xai_account_quota = Some(quota.clone());
+            quota
         } else if matches!(app_type, AppType::GrokBuild) {
             crate::commands::xai_oauth::query_grokbuild_quota_with_managed_fallback(
                 Some(xai_state),
@@ -918,7 +1002,7 @@ async fn query_provider_usage_inner(
     }
 
     // ── 通用 JS 脚本路径 ──
-    Ok(ProviderService::query_usage(state, app_type, provider_id).await?)
+    Ok(ProviderService::query_usage(state, app_type.clone(), provider_id).await?)
 }
 
 #[allow(non_snake_case)]
@@ -1296,6 +1380,111 @@ mod native_query_credentials_tests {
             team_organization_id: None,
             team_project_id: None,
         }
+    }
+
+    /// 脚本路径查到的结果写进来源解析给出的键：账号的额度不再按供应商另存一份。
+    #[test]
+    fn usage_snapshot_is_stored_under_the_resolved_source_key() {
+        use super::usage_snapshot;
+        use crate::services::quota::{
+            self, QuotaAccountService, QuotaRuntime, QuotaShape, QuotaSourceKey,
+        };
+        use crate::services::subscription::SubscriptionQuota;
+
+        let runtime = QuotaRuntime {
+            copilot_default_account: Some("gh-1".into()),
+            xai_default_account: Some("xai-1".into()),
+            ..Default::default()
+        };
+        let signed_out = QuotaRuntime::default();
+        let result = crate::provider::UsageResult {
+            success: true,
+            data: None,
+            error: None,
+        };
+        let stored = |app: AppType, provider: &Provider, runtime: &QuotaRuntime, xai_quota| {
+            let source = quota::resolve(&app, provider, runtime);
+            usage_snapshot(&app, &provider.id, source, &result, xai_quota)
+                .map(|(key, raw)| (key, raw.shape()))
+        };
+        let card = |meta: serde_json::Value| -> Provider {
+            serde_json::from_value(json!({
+                "id": "card",
+                "name": "Card",
+                "category": "third_party",
+                "settingsConfig": { "env": { "ANTHROPIC_BASE_URL": "https://relay.example" } },
+                "meta": meta,
+            }))
+            .expect("provider fixture")
+        };
+        let script = |template: &str| json!({ "enabled": true, "language": "javascript", "code": "", "templateType": template });
+        let by_provider = || {
+            Some((
+                QuotaSourceKey::provider(AppType::Claude, "card"),
+                QuotaShape::Script,
+            ))
+        };
+
+        // Copilot 反代卡：按 Copilot 账号存；一个账号都没有时按供应商存
+        let copilot = card(json!({ "providerType": "github_copilot" }));
+        assert_eq!(
+            stored(AppType::Claude, &copilot, &runtime, None),
+            Some((
+                QuotaSourceKey::account(QuotaAccountService::Copilot, "gh-1"),
+                QuotaShape::Script
+            ))
+        );
+        assert_eq!(
+            stored(AppType::Claude, &copilot, &signed_out, None),
+            by_provider()
+        );
+
+        // xAI OAuth 卡的官方订阅模板：原始额度按 xAI 账号存，脚本形状的结果不另存
+        let xai = card(json!({
+            "providerType": "xai_oauth",
+            "usage_script": script("official_subscription"),
+        }));
+        assert_eq!(
+            stored(
+                AppType::Claude,
+                &xai,
+                &runtime,
+                Some(SubscriptionQuota::not_found("xai_oauth"))
+            ),
+            Some((
+                QuotaSourceKey::account(QuotaAccountService::Xai, "xai-1"),
+                QuotaShape::Subscription
+            ))
+        );
+        assert_eq!(stored(AppType::Claude, &xai, &runtime, None), None);
+        // 授权中心里没有 xAI 账号：保持脚本路径，按供应商存
+        assert_eq!(
+            stored(AppType::Claude, &xai, &signed_out, None),
+            by_provider()
+        );
+
+        // 第三方脚本、以及不查额度的卡：按供应商存
+        for meta in [json!({ "usage_script": script("balance") }), json!({})] {
+            assert_eq!(
+                stored(AppType::Claude, &card(meta), &runtime, None),
+                by_provider()
+            );
+        }
+
+        // 绑了账号的官方卡的额度由账号命令写，脚本路径的结果不占它的键、也不另存
+        let claude: Provider = serde_json::from_value(json!({
+            "id": "card",
+            "name": "Card",
+            "category": "official",
+            "settingsConfig": { "env": {} },
+            "meta": { "authBinding": {
+                "source": "managed_account",
+                "authProvider": "claude_official",
+                "accountId": "acct-1",
+            } },
+        }))
+        .expect("provider fixture");
+        assert_eq!(stored(AppType::Claude, &claude, &runtime, None), None);
     }
 
     #[test]

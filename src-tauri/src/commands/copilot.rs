@@ -81,7 +81,7 @@ pub struct CopilotCliSignedInAccount {
 }
 
 /// 读 `~/.copilot/config.json` 的 `lastLoggedInUser`（Copilot 写的是带注释的 JSON）。
-fn copilot_cli_login() -> Option<(String, String)> {
+pub(crate) fn copilot_cli_login() -> Option<(String, String)> {
     let path = crate::copilot_config::copilot_dir().join("config.json");
     let config = crate::copilot_config::read_json_document(&path).ok()??;
     let user = config.get("lastLoggedInUser")?;

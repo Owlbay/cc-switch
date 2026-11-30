@@ -1646,6 +1646,7 @@ pub fn run() {
             commands::clear_claude_onboarding_skip,
             // Claude MCP management
             // usage query
+            commands::get_provider_quota_sources,
             commands::queryProviderUsage,
             commands::testUsageScript,
             // subscription quota

@@ -3,7 +3,9 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ProviderCard } from "@/components/providers/ProviderCard";
 import type { Provider } from "@/types";
+import type { ProviderQuotaSource } from "@/lib/api/subscription";
 import { createTestQueryClient } from "../utils/testQueryClient";
+import { quotaSource, seedQuotaSource } from "../utils/quotaSource";
 
 const claudeQuotaProps = vi.hoisted(() => vi.fn());
 const getClaudeDefaultPlan = vi.hoisted(() => vi.fn());
@@ -68,9 +70,22 @@ const officialUsage = (enabled: boolean): Provider["meta"] => ({
   },
 });
 
-function renderCard(provider: Provider, isCurrent = false) {
+// 后端对这几种卡解析出的额度来源
+const boundAccountQuota = quotaSource(
+  { kind: "claudeAccount", accountId: "work:org" },
+  5,
+);
+const defaultLoginQuota = quotaSource({ kind: "clientLogin" }, 0);
+
+function renderCard(
+  provider: Provider,
+  source: ProviderQuotaSource | null,
+  isCurrent = false,
+) {
+  const queryClient = createTestQueryClient();
+  seedQuotaSource(queryClient, "claude", provider.id, source);
   return render(
-    <QueryClientProvider client={createTestQueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <ProviderCard
         provider={provider}
         appId="claude"
@@ -88,7 +103,7 @@ function renderCard(provider: Provider, isCurrent = false) {
 describe("ProviderCard with a Claude official account", () => {
   it("shows the bound account's quota by default, even when not current", () => {
     claudeQuotaProps.mockClear();
-    renderCard(boundCard());
+    renderCard(boundCard(), boundAccountQuota);
     expect(screen.getByText("account-line")).toBeInTheDocument();
     expect(screen.getByText("claude-account-quota")).toBeInTheDocument();
     expect(screen.queryByText("default-login-quota")).not.toBeInTheDocument();
@@ -107,6 +122,7 @@ describe("ProviderCard with a Claude official account", () => {
           templateType: "official_subscription",
         },
       }),
+      null,
       true,
     );
     expect(screen.queryByText("claude-account-quota")).not.toBeInTheDocument();
@@ -117,14 +133,17 @@ describe("ProviderCard with a Claude official account", () => {
       subscriptionType: "max",
       rateLimitTier: "default_claude_max_20x",
     });
-    renderCard({
-      id: "claude-official",
-      name: "Claude Official",
-      category: "official",
-      websiteUrl: "https://www.anthropic.com/claude-code",
-      settingsConfig: { env: {} },
-      meta: officialUsage(true),
-    });
+    renderCard(
+      {
+        id: "claude-official",
+        name: "Claude Official",
+        category: "official",
+        websiteUrl: "https://www.anthropic.com/claude-code",
+        settingsConfig: { env: {} },
+        meta: officialUsage(true),
+      },
+      defaultLoginQuota,
+    );
     expect(await screen.findByText("· Max 20x")).toBeInTheDocument();
     expect(
       screen.getByText("https://www.anthropic.com/claude-code"),
@@ -133,22 +152,25 @@ describe("ProviderCard with a Claude official account", () => {
 
   it("doesn't read the default login's plan when usage is off or an account is bound", () => {
     getClaudeDefaultPlan.mockReset();
-    renderCard(boundCard());
-    renderCard({
-      id: "claude-official",
-      name: "Claude Official",
-      category: "official",
-      websiteUrl: "https://www.anthropic.com/claude-code",
-      settingsConfig: { env: {} },
-      meta: officialUsage(false),
-    });
+    renderCard(boundCard(), boundAccountQuota);
+    renderCard(
+      {
+        id: "claude-official",
+        name: "Claude Official",
+        category: "official",
+        websiteUrl: "https://www.anthropic.com/claude-code",
+        settingsConfig: { env: {} },
+        meta: officialUsage(false),
+      },
+      null,
+    );
     expect(getClaudeDefaultPlan).not.toHaveBeenCalled();
   });
 
   it("only shows the bound account's plan when usage is on", () => {
     claudeLineProps.mockClear();
-    renderCard(boundCard());
-    renderCard(boundCard(officialUsage(false)));
+    renderCard(boundCard(), boundAccountQuota);
+    renderCard(boundCard(officialUsage(false)), null);
     expect(claudeLineProps.mock.calls.map(([props]) => props.showPlan)).toEqual(
       [true, false],
     );
