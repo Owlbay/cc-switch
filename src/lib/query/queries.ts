@@ -5,6 +5,7 @@ import { usageApi } from "@/lib/api/usage";
 import { sessionsApi } from "@/lib/api/sessions";
 import type { AppId } from "@/lib/api/types";
 import type { Provider, UsageResult, SessionMeta } from "@/types";
+import type { QuotaFailureKind } from "@/types/subscription";
 import { usageKeys } from "@/lib/query/usage";
 import { extractErrorMessage } from "@/utils/errorUtils";
 export { useSettingsQuery } from "./settings";
@@ -99,6 +100,8 @@ export interface UseUsageQueryOptions {
 export interface UsageLikeResult {
   success: boolean;
   error?: string | null;
+  /** 没查到的原因类别，由后端取数处给出 */
+  failureKind?: QuotaFailureKind | null;
 }
 
 /** 最近一次成功的结果快照（keep-last-good 用）。 */
@@ -114,57 +117,25 @@ export type LastGoodUsage = LastGoodSnapshot<UsageResult>;
 export const KEEP_LAST_GOOD_MS = 10 * 60 * 1000; // 10 分钟
 
 /**
- * 判断一次用量/额度查询失败是否属于"瞬时"（可被 keep-last-good 短暂掩盖）。
+ * 一次用量/额度查询失败是否属于"瞬时"（可被 keep-last-good 短暂掩盖）。类别由后端取数处
+ * 给出（网络错误、超时、上游 5xx / 429），这里只读类别，不看报错文案。
  *
- * 仅瞬时失败才允许继续展示上一次成功；**确定性失败**（鉴权失败、空 API Key、
- * 未知供应商、4xx、脚本/解析错误等）必须立即透出——用户改/删凭据后要马上看到，
- * 否则会一直显示过期额度直到窗口结束。
+ * 仅瞬时失败才允许继续展示上一次成功；**确定性失败**（鉴权失败、空 API Key、未知供应商、
+ * 4xx、脚本/解析错误等）必须立即透出——用户改/删凭据后要马上看到，否则会一直显示过期
+ * 额度直到窗口结束。没带类别的失败一律按确定性处理，绝不误掩盖。
  *
- * 注：后端已把纯传输层失败（send 失败/超时/读体中断）转成 Err → invoke reject，
- * 不再折叠进 `Ok(success:false)`，到不了这里——那类失败由 [`resolveDisplayUsage`]
- * 的 `rejected` 分支按同一窗口处理。本白名单主要兜仍以 `success:false` 返回的
- * **HTTP 5xx/429**，网络类文案匹配仅作兼容冗余。
- *
- * 采用**白名单**，失败安全——任何未识别的错误一律按"非瞬时"立即透出，绝不误掩盖
- * 确定性失败。需与后端错误文案保持同步：
- * - 原生 balance/coding_plan/subscription：上游非 2xx → `"API error (HTTP <code>…)"`
- * - JS 脚本 usage_script：上游非 2xx → `"HTTP <code> …"`
- *
- * HTTP 状态：**5xx**（服务端错误，通常瞬时）与 **429**（限流，稍后重试即可）归为
- * transient；其余 **4xx**（鉴权/客户端错误，如 401/403/404）保持确定性，立即透出。
+ * 注：纯传输层失败（send 失败/超时/读体中断）后端以 Err 返回 → invoke reject，到不了
+ * 这里——那类失败由 [`resolveDisplayUsage`] 的 `rejected` 分支按同一窗口处理。
  */
-export function isTransientUsageError(result: UsageLikeResult): boolean {
-  if (result.success) return false;
-  const e = result.error?.toLowerCase() ?? "";
-  if (!e) return false;
-
-  // 网络类（send 失败/超时/读取响应失败）
-  if (
-    e.includes("network error") || // 原生路径
-    e.includes("request failed") || // JS 脚本 (en)
-    e.includes("请求失败") || // JS 脚本 (zh)
-    e.includes("failed to read response") || // JS 脚本 (en)
-    e.includes("读取响应失败") // JS 脚本 (zh)
-  ) {
-    return true;
-  }
-
-  // HTTP 状态码：5xx 与 429（限流）视为瞬时，其余 4xx 视为确定性。错误文案里第一处
-  // "HTTP <code>" 即为上游状态码（原生 "API error (HTTP 500…)"、JS 脚本 "HTTP 500 …"）。
-  const httpMatch = e.match(/http\s+(\d{3})/);
-  if (httpMatch) {
-    const status = Number(httpMatch[1]);
-    return (status >= 500 && status <= 599) || status === 429;
-  }
-
-  return false;
+function isTransientFailure(result: UsageLikeResult): boolean {
+  return !result.success && result.failureKind === "transient";
 }
 
 /**
  * Keep-last-good 的纯决策函数（无 ref、无时钟，`now` 注入以便测试）。
  * 对 `UsageResult`（脚本路径）与 `SubscriptionQuota`（订阅系 hooks）通用。
  *
- * 策略：当失败是**瞬时**（见 [`isTransientUsageError`]，即 5xx/429 等）且最近一次
+ * 策略：当失败是**瞬时**（后端给的类别为 `transient`，即 5xx/429 等）且最近一次
  * 成功在 `keepMs` 内时，不抹掉它，继续展示该成功值，并把 `lastQueriedAt` 指向该
  * 成功的时刻（相对时间自然走到"10 分钟前"后过期翻红）；超出窗口、或从无成功记录
  * 时照常展示失败。
@@ -214,7 +185,7 @@ export function resolveDisplayUsage<T extends UsageLikeResult>(
   if (raw?.success) {
     // 成功：刷新快照
     lastGood = { data: raw, at: dataUpdatedAt || now };
-  } else if (raw && !isTransientUsageError(raw)) {
+  } else if (raw && !isTransientFailure(raw)) {
     // 确定性失败（鉴权/空 key/未知供应商/4xx 等）：旧成功快照已不可信，丢弃它，
     // 避免后续一次网络抖动把"配置/鉴权已失效"的旧额度重新复活。
     lastGood = null;
@@ -225,7 +196,7 @@ export function resolveDisplayUsage<T extends UsageLikeResult>(
   if (
     raw &&
     !raw.success &&
-    isTransientUsageError(raw) && // 仅瞬时/网络类失败才掩盖；确定性失败立即透出
+    isTransientFailure(raw) && // 仅瞬时/网络类失败才掩盖；确定性失败立即透出
     lastGood &&
     now - lastGood.at < keepMs
   ) {

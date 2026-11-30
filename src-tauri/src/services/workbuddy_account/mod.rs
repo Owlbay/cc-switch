@@ -30,9 +30,7 @@
 pub(crate) mod quota;
 
 use crate::sync_utils::MutexExt;
-#[cfg(test)]
-use quota::QuotaUnavailable;
-pub use quota::{account_quota, WorkBuddyQuota, WorkBuddyQuotaSnapshot};
+pub use quota::{account_quota, QuotaUnavailable, WorkBuddyQuota, WorkBuddyQuotaSnapshot};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

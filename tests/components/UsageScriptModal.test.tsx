@@ -273,7 +273,7 @@ describe("UsageScriptModal Grok official card bound to an xAI account", () => {
         screen.getByRole("button", { name: "usageScript.testScript" }),
       );
 
-      expect(getXaiOauthQuota).toHaveBeenCalledWith("xai-acct-1");
+      expect(getXaiOauthQuota).toHaveBeenCalledWith("xai-acct-1", "manual");
       expect(getQuota).not.toHaveBeenCalled();
       expect(client.getQueryData(["xai_oauth", "quota", "xai-acct-1"])).toBe(
         quota,

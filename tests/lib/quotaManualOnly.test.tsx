@@ -226,7 +226,7 @@ describe("manual-only official quota (#8990)", () => {
     await act(async () => {
       await result.current.refresh();
     });
-    expect(mocks.workbuddyAccountQuota).toHaveBeenCalledWith("wb-1", true);
+    expect(mocks.workbuddyAccountQuota).toHaveBeenCalledWith("wb-1", "manual");
     await waitFor(() => expect(result.current.manualIdle).toBe(false));
   });
 
@@ -245,7 +245,7 @@ describe("manual-only official quota (#8990)", () => {
     expect(mocks.codebuddyAccountQuota).toHaveBeenCalledWith(
       "cb-1",
       "zh",
-      true,
+      "manual",
     );
     await waitFor(() => expect(result.current.manualIdle).toBe(false));
   });
@@ -274,11 +274,11 @@ describe("manual-only official quota (#8990)", () => {
       screen.getByRole("button", { name: zh.authCenter.quota.refreshAll }),
     );
     await screen.findByText("loaded");
-    expect(mocks.workbuddyAccountQuota).toHaveBeenCalledWith("wb-1", true);
+    expect(mocks.workbuddyAccountQuota).toHaveBeenCalledWith("wb-1", "manual");
     expect(mocks.codebuddyAccountQuota).toHaveBeenCalledWith(
       "cb-1",
       "zh",
-      true,
+      "manual",
     );
   });
 

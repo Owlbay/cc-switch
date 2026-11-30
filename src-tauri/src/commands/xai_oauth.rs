@@ -3,7 +3,9 @@
 use crate::proxy::providers::xai_oauth_auth::{XaiOAuthError, XaiOAuthManager};
 use crate::proxy::providers::XAI_API_BASE_URL;
 use crate::services::model_fetch::FetchedModel;
-use crate::services::quota::{QuotaAccountService, QuotaSourceKey};
+use crate::services::quota::{
+    self, QuotaAccountService, QuotaRequest, QuotaSourceKey, QuotaTrigger,
+};
 use crate::services::subscription::{CredentialStatus, SubscriptionQuota};
 use serde::Deserialize;
 use std::sync::Arc;
@@ -122,35 +124,26 @@ fn pick_grokbuild_quota(
     }
 }
 
-/// 查一个账号的额度，按账号存进托盘缓存（绑了账号的 Grok 官方卡在托盘上读它）
-pub(crate) async fn query_and_cache_xai_account(
-    app: &tauri::AppHandle,
-    app_state: &crate::store::AppState,
-    state: &XaiOAuthState,
-    account_id: Option<String>,
-    with_plan: bool,
-) -> Result<SubscriptionQuota, String> {
-    let resolved = resolve_account_id(&*state.0.read().await, account_id).await;
-    let quota = query_xai_oauth_quota_for(state, resolved.clone(), with_plan).await?;
-    if let Some(account_id) = resolved {
-        app_state.quota_store.put(
-            QuotaSourceKey::account(QuotaAccountService::Xai, account_id),
-            quota.clone(),
-        );
-        crate::tray::schedule_tray_refresh(app);
-    }
-    Ok(quota)
-}
-
-/// 查询 xAI OAuth (SuperGrok 反代) 订阅额度
+/// 查询 xAI OAuth (SuperGrok 反代) 订阅额度：按账号存进额度仓库（绑了账号的 Grok 官方卡
+/// 在托盘上读它）。授权中心里一个账号都没有时不存，直接给「没有凭据」。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn get_xai_oauth_quota(
     app: tauri::AppHandle,
-    app_state: State<'_, crate::store::AppState>,
     account_id: Option<String>,
+    trigger: Option<QuotaTrigger>,
     state: State<'_, XaiOAuthState>,
 ) -> Result<SubscriptionQuota, String> {
-    query_and_cache_xai_account(&app, &app_state, &state, account_id, true).await
+    let resolved = resolve_account_id(&*state.0.read().await, account_id).await;
+    let Some(account_id) = resolved else {
+        return Ok(SubscriptionQuota::not_found("xai_oauth"));
+    };
+    let key = QuotaSourceKey::account(QuotaAccountService::Xai, account_id);
+    let request = QuotaRequest::new(key).with_plan();
+    let refreshed = quota::refresh_interactive(&app, request, trigger).await?;
+    Ok(refreshed
+        .raw
+        .into_subscription()
+        .unwrap_or_else(|| SubscriptionQuota::not_found("xai_oauth")))
 }
 
 #[derive(Debug, Deserialize)]

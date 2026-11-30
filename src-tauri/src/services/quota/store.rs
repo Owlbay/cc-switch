@@ -5,9 +5,12 @@ use std::sync::RwLock;
 
 use serde::{Deserialize, Serialize};
 
+use super::failure::{classify, QuotaFailureKind, KEEP_LAST_GOOD_MS};
 use super::key::QuotaSourceKey;
 use crate::provider::UsageResult;
-use crate::services::subscription::SubscriptionQuota;
+use crate::services::codebuddy_account::CodebuddyQuota;
+use crate::services::subscription::{CredentialStatus, SubscriptionQuota};
+use crate::services::workbuddy_account::{QuotaUnavailable, WorkBuddyQuota};
 
 /// 原始查询结果，现有类型原样保存。条目只活在仓库的 map 里，不为省这点体积再多一次堆分配。
 #[allow(clippy::large_enum_variant)]
@@ -15,6 +18,10 @@ use crate::services::subscription::SubscriptionQuota;
 pub enum QuotaRaw {
     Subscription(SubscriptionQuota),
     Script(UsageResult),
+    /// CodeBuddy 账号的套餐与积分
+    Codebuddy(CodebuddyQuota),
+    /// WorkBuddy 账号的套餐与积分（带这次没刷新成的原因）
+    Workbuddy(WorkBuddyQuota),
 }
 
 /// 原始结果是哪种形状。
@@ -23,13 +30,19 @@ pub enum QuotaRaw {
 pub enum QuotaShape {
     Subscription,
     Script,
+    Codebuddy,
+    Workbuddy,
 }
 
 impl QuotaRaw {
+    /// 原始结果自己标的成败（脚本结果、订阅额度的 `success`）；带了失败类别的成功数据
+    /// （给的是上次查到的）也算，类别看 [`classify`]。
     pub fn success(&self) -> bool {
         match self {
             Self::Subscription(quota) => quota.success,
             Self::Script(result) => result.success,
+            Self::Codebuddy(quota) => quota.success,
+            Self::Workbuddy(quota) => quota.snapshot.is_some(),
         }
     }
 
@@ -37,20 +50,126 @@ impl QuotaRaw {
         match self {
             Self::Subscription(_) => QuotaShape::Subscription,
             Self::Script(_) => QuotaShape::Script,
+            Self::Codebuddy(_) => QuotaShape::Codebuddy,
+            Self::Workbuddy(_) => QuotaShape::Workbuddy,
         }
     }
 
     pub fn as_subscription(&self) -> Option<&SubscriptionQuota> {
         match self {
             Self::Subscription(quota) => Some(quota),
-            Self::Script(_) => None,
+            _ => None,
         }
     }
 
     pub fn as_script(&self) -> Option<&UsageResult> {
         match self {
             Self::Script(result) => Some(result),
-            Self::Subscription(_) => None,
+            _ => None,
+        }
+    }
+
+    /// 把归好的失败类别写回结果里，随结果下发给界面（WorkBuddy 的结果自己带着原因）。
+    pub fn stamped(mut self) -> Self {
+        let kind = classify(&self);
+        match &mut self {
+            Self::Subscription(quota) => quota.failure_kind = kind,
+            Self::Script(result) => result.failure_kind = kind,
+            Self::Codebuddy(quota) => quota.failure_kind = kind,
+            Self::Workbuddy(_) => {}
+        }
+        self
+    }
+
+    pub fn into_subscription(self) -> Option<SubscriptionQuota> {
+        match self {
+            Self::Subscription(quota) => Some(quota),
+            _ => None,
+        }
+    }
+
+    pub fn into_script(self) -> Option<UsageResult> {
+        match self {
+            Self::Script(result) => Some(result),
+            _ => None,
+        }
+    }
+
+    /// 原始结果的 JSON（和各命令返回给界面的形状一样），随事件下发。
+    pub fn to_json(&self) -> serde_json::Value {
+        let json = match self {
+            Self::Subscription(quota) => serde_json::to_value(quota),
+            Self::Script(result) => serde_json::to_value(result),
+            Self::Codebuddy(quota) => serde_json::to_value(quota),
+            Self::Workbuddy(quota) => serde_json::to_value(quota),
+        };
+        json.unwrap_or(serde_json::Value::Null)
+    }
+
+    pub fn into_codebuddy(self) -> Option<CodebuddyQuota> {
+        match self {
+            Self::Codebuddy(quota) => Some(quota),
+            _ => None,
+        }
+    }
+
+    pub fn into_workbuddy(self) -> Option<WorkBuddyQuota> {
+        match self {
+            Self::Workbuddy(quota) => Some(quota),
+            _ => None,
+        }
+    }
+
+    /// 没取数、仓库里也没有快照时给命令返回的空结果：什么额度都没有，界面不显示。
+    pub(super) fn absent(shape: QuotaShape) -> Self {
+        match shape {
+            QuotaShape::Subscription => Self::Subscription(SubscriptionQuota::not_found("")),
+            QuotaShape::Script => Self::Script(UsageResult {
+                failure_kind: Some(QuotaFailureKind::Unavailable),
+                success: false,
+                data: None,
+                error: None,
+            }),
+            QuotaShape::Codebuddy => {
+                let mut quota = CodebuddyQuota::failed(CredentialStatus::NotFound, "");
+                quota.error = None;
+                Self::Codebuddy(quota)
+            }
+            QuotaShape::Workbuddy => Self::Workbuddy(WorkBuddyQuota {
+                snapshot: None,
+                current: false,
+                unavailable: None,
+                error: None,
+            }),
+        }
+    }
+
+    /// 取数以报错告终、没有结果时的占位：这个键还没有任何快照时存它，托盘和诊断命令才
+    /// 看得到“查过、失败了”。
+    pub(super) fn transport_failure(shape: QuotaShape, message: &str) -> Self {
+        let kind = Some(QuotaFailureKind::Transient);
+        match shape {
+            QuotaShape::Subscription => {
+                let mut quota =
+                    SubscriptionQuota::error("", CredentialStatus::Valid, message.to_string());
+                quota.failure_kind = kind;
+                Self::Subscription(quota)
+            }
+            QuotaShape::Script => Self::Script(UsageResult {
+                failure_kind: kind,
+                success: false,
+                data: None,
+                error: Some(message.to_string()),
+            }),
+            QuotaShape::Codebuddy => Self::Codebuddy(
+                CodebuddyQuota::failed(CredentialStatus::Valid, message).transient(),
+            ),
+            QuotaShape::Workbuddy => Self::Workbuddy(WorkBuddyQuota {
+                snapshot: None,
+                current: false,
+                unavailable: Some(QuotaUnavailable::Failed),
+                error: Some(message.to_string()),
+            }),
         }
     }
 }
@@ -67,22 +186,16 @@ impl From<UsageResult> for QuotaRaw {
     }
 }
 
-/// 一次查询为什么没拿到额度。类别由后端取数处给出，不压扁成一个“失败”。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum QuotaFailureKind {
-    /// 登录过期，需要重新登录
-    LoginExpired,
-    /// 令牌待刷新（客户端自己会刷）
-    TokenRefreshPending,
-    /// 未登录或读不到凭据：不显示额度
-    NoCredentials,
-    /// 配置错误
-    ConfigError,
-    /// 瞬时：网络错误、超时、5xx、429
-    Transient,
-    /// 这个号现在查不了，显示的是最近一次查到的值
-    Unavailable,
+impl From<CodebuddyQuota> for QuotaRaw {
+    fn from(quota: CodebuddyQuota) -> Self {
+        Self::Codebuddy(quota)
+    }
+}
+
+impl From<WorkBuddyQuota> for QuotaRaw {
+    fn from(quota: WorkBuddyQuota) -> Self {
+        Self::Workbuddy(quota)
+    }
 }
 
 /// 仓库里的一条快照。
@@ -109,9 +222,33 @@ impl QuotaEntry {
         self.last_attempt_at
     }
 
+    /// 最近一次查询的失败类别；`None` 表示最近一次是成功的。
     pub fn failure(&self) -> Option<QuotaFailureKind> {
         self.failure
     }
+
+    /// 现在该拿来展示的原始结果。瞬时失败时仓库里留着上一次成功的结果：成功后
+    /// [`KEEP_LAST_GOOD_MS`] 内照常展示它；过了、或者根本没有成功过，返回 `None`，按失败
+    /// 显示。其余情况就是最近一次的结果（确定性失败的结果里带着原因）。
+    pub fn shown_at(&self, now: i64) -> Option<&QuotaRaw> {
+        if self.failure != Some(QuotaFailureKind::Transient) {
+            return Some(&self.raw);
+        }
+        let trusted = classify(&self.raw).is_none()
+            && self
+                .last_success_at
+                .is_some_and(|at| now.saturating_sub(at) < KEEP_LAST_GOOD_MS);
+        trusted.then_some(&self.raw)
+    }
+
+    /// 同 [`Self::shown_at`]，按现在的时间。
+    pub fn shown(&self) -> Option<&QuotaRaw> {
+        self.shown_at(now_millis())
+    }
+}
+
+fn now_millis() -> i64 {
+    chrono::Utc::now().timestamp_millis()
 }
 
 /// 诊断用的快照摘要：不带原始结果（里面有报错文案、套餐、凭据提示）。
@@ -136,30 +273,92 @@ impl QuotaStore {
         Self::default()
     }
 
-    /// 写入一次查询结果。失败结果同样覆盖原始数据（托盘靠 `success=false` 把旧额度收掉），
-    /// 只有成功才推进 `last_success_at`。
-    pub fn put(&self, key: QuotaSourceKey, raw: impl Into<QuotaRaw>) {
-        self.put_at(key, raw.into(), chrono::Utc::now().timestamp_millis());
+    /// 写入一次查询结果，返回写入后的快照。
+    /// - 成功：覆盖原始数据，推进两个时间戳。
+    /// - 瞬时失败：上一次成功的数据留着（见 [`QuotaEntry::shown_at`]），只记失败类别和
+    ///   这次尝试的时间；没有成功数据可留时才存这次的失败结果。
+    /// - 其余失败：覆盖原始数据（旧额度已不可信，托盘据此收掉数字、给出原因）。
+    ///
+    /// 只有统一刷新入口（`super::refresh`）写仓库，别处拿不到这个方法。
+    pub(super) fn put(&self, key: QuotaSourceKey, raw: impl Into<QuotaRaw>) -> Option<QuotaEntry> {
+        self.put_at(key, raw.into(), now_millis())
     }
 
-    fn put_at(&self, key: QuotaSourceKey, raw: QuotaRaw, now: i64) {
-        let Ok(mut entries) = self.entries.write() else {
-            return;
+    /// 取数以报错告终（传输层失败，没有结果）：按瞬时失败记一次尝试，已有的数据不动。
+    pub(super) fn put_error(&self, key: QuotaSourceKey, message: &str) -> Option<QuotaEntry> {
+        self.put_error_at(key, message, now_millis())
+    }
+
+    /// 测试里往仓库放一份结果（等同刷新入口取到它）。
+    #[cfg(test)]
+    pub fn seed(&self, key: QuotaSourceKey, raw: impl Into<QuotaRaw>) {
+        self.put(key, raw);
+    }
+
+    /// 测试里记一次取数报错。
+    #[cfg(test)]
+    pub fn seed_error(&self, key: QuotaSourceKey, message: &str) {
+        self.put_error(key, message);
+    }
+
+    pub(super) fn put_at(
+        &self,
+        key: QuotaSourceKey,
+        raw: QuotaRaw,
+        now: i64,
+    ) -> Option<QuotaEntry> {
+        let raw = raw.stamped();
+        let failure = classify(&raw);
+        let mut entries = self.entries.write().ok()?;
+        let previous = entries.get(&key);
+        let last_success_at = match failure {
+            None => Some(now),
+            Some(_) => previous.and_then(|entry| entry.last_success_at),
         };
-        let last_success_at = if raw.success() {
-            Some(now)
-        } else {
-            entries.get(&key).and_then(|entry| entry.last_success_at)
+        let keep_previous = failure == Some(QuotaFailureKind::Transient)
+            && previous.is_some_and(|entry| classify(&entry.raw).is_none());
+        let raw = match previous {
+            Some(entry) if keep_previous => entry.raw.clone(),
+            _ => raw,
         };
-        entries.insert(
-            key,
-            QuotaEntry {
-                raw,
-                last_success_at,
+        let entry = QuotaEntry {
+            raw,
+            last_success_at,
+            last_attempt_at: now,
+            failure,
+        };
+        entries.insert(key, entry.clone());
+        Some(entry)
+    }
+
+    pub(super) fn put_error_at(
+        &self,
+        key: QuotaSourceKey,
+        message: &str,
+        now: i64,
+    ) -> Option<QuotaEntry> {
+        let mut entries = self.entries.write().ok()?;
+        let entry = match entries.get(&key) {
+            Some(previous) => QuotaEntry {
+                raw: previous.raw.clone(),
+                last_success_at: previous.last_success_at,
                 last_attempt_at: now,
-                failure: None,
+                failure: Some(QuotaFailureKind::Transient),
             },
-        );
+            None => QuotaEntry {
+                raw: QuotaRaw::transport_failure(key.shape(), message),
+                last_success_at: None,
+                last_attempt_at: now,
+                failure: Some(QuotaFailureKind::Transient),
+            },
+        };
+        entries.insert(key, entry.clone());
+        Some(entry)
+    }
+
+    /// 这个键现在的快照（整条拷贝）。
+    pub fn get(&self, key: &QuotaSourceKey) -> Option<QuotaEntry> {
+        self.with_entry(key, QuotaEntry::clone)
     }
 
     /// 以借用形式暴露快照，避免托盘每次重建时深拷贝整条原始结果。
@@ -223,6 +422,7 @@ mod tests {
 
     fn fake_quota(success: bool) -> SubscriptionQuota {
         SubscriptionQuota {
+            failure_kind: None,
             tool: "claude".to_string(),
             credential_status: CredentialStatus::Valid,
             credential_message: Some("secret hint".to_string()),
@@ -239,6 +439,7 @@ mod tests {
 
     fn fake_result() -> UsageResult {
         UsageResult {
+            failure_kind: None,
             success: true,
             data: None,
             error: None,
@@ -343,9 +544,12 @@ mod tests {
 
         store.put_at(key.clone(), fake_quota(false).into(), 300);
         assert_eq!(times(&store), (Some(200), 300));
-        // 失败结果照样覆盖原始数据：读到的是这次的失败，不是上次的成功
+        // 确定性失败照样覆盖原始数据：读到的是这次的失败，不是上次的成功
         assert_eq!(success_of(&store, &key), Some(false));
-        assert_eq!(store.with_entry(&key, |e| e.failure()), Some(None));
+        assert_eq!(
+            store.with_entry(&key, |e| e.failure()),
+            Some(Some(QuotaFailureKind::ConfigError))
+        );
 
         store.put_at(key.clone(), fake_quota(true).into(), 400);
         assert_eq!(times(&store), (Some(400), 400));
@@ -354,6 +558,131 @@ mod tests {
         store.invalidate(&key);
         store.put_at(key.clone(), fake_quota(false).into(), 500);
         assert_eq!(times(&store), (None, 500));
+    }
+
+    fn transient_quota() -> SubscriptionQuota {
+        SubscriptionQuota {
+            failure_kind: Some(QuotaFailureKind::Transient),
+            ..fake_quota(false)
+        }
+    }
+
+    /// 瞬时失败不覆盖上一次成功的数据：窗口内照常展示，过了按失败显示。
+    #[test]
+    fn transient_failure_keeps_the_last_good_result_for_ten_minutes() {
+        let store = QuotaStore::new();
+        let key = QuotaSourceKey::client_login(AppType::Claude);
+        store.put_at(key.clone(), fake_quota(true).into(), 1_000);
+        store.put_at(key.clone(), transient_quota().into(), 2_000);
+
+        let entry = store.get(&key).unwrap();
+        assert_eq!(entry.failure(), Some(QuotaFailureKind::Transient));
+        assert_eq!(
+            (entry.last_success_at(), entry.last_attempt_at()),
+            (Some(1_000), 2_000)
+        );
+        assert!(entry.raw().success(), "上一次成功的数据还在");
+        let shown = |now| entry.shown_at(now).map(QuotaRaw::success);
+        assert_eq!(shown(1_000 + KEEP_LAST_GOOD_MS - 1), Some(true));
+        assert_eq!(shown(1_000 + KEEP_LAST_GOOD_MS), None, "到 10 分钟就过期");
+
+        // 之后的确定性失败立即透出，旧数据不再留
+        store.put_at(key.clone(), fake_quota(false).into(), 3_000);
+        let entry = store.get(&key).unwrap();
+        assert_eq!(entry.failure(), Some(QuotaFailureKind::ConfigError));
+        assert_eq!(entry.shown_at(3_000).map(QuotaRaw::success), Some(false));
+        // 再来一次瞬时失败也不会把已经失效的旧额度带回来
+        store.put_at(key.clone(), transient_quota().into(), 4_000);
+        assert!(store.get(&key).unwrap().shown_at(4_000).is_none());
+    }
+
+    /// 从没成功过的瞬时失败：没有可展示的值，按失败显示。
+    #[test]
+    fn transient_failure_without_a_good_result_shows_as_failed() {
+        let store = QuotaStore::new();
+        let key = QuotaSourceKey::client_login(AppType::Claude);
+        store.put_at(key.clone(), transient_quota().into(), 1_000);
+        let entry = store.get(&key).unwrap();
+        assert_eq!(entry.last_success_at(), None);
+        assert!(entry.shown_at(1_001).is_none());
+    }
+
+    /// 取数报错（没有结果）：记一次瞬时失败的尝试，已有的成功数据和它的时间不动。
+    #[test]
+    fn transport_error_records_the_attempt_and_keeps_existing_data() {
+        let store = QuotaStore::new();
+        let key = QuotaSourceKey::provider(AppType::Codex, "pid");
+        store.put_at(key.clone(), fake_result().into(), 1_000);
+        store.put_error_at(key.clone(), "Network error: timed out", 2_000);
+
+        let entry = store.get(&key).unwrap();
+        assert_eq!(entry.failure(), Some(QuotaFailureKind::Transient));
+        assert_eq!(
+            (entry.last_success_at(), entry.last_attempt_at()),
+            (Some(1_000), 2_000)
+        );
+        assert!(entry.raw().success());
+        assert!(entry.shown_at(2_000).is_some());
+
+        // 再成功一次，失败类别清掉
+        store.put_at(key.clone(), fake_result().into(), 3_000);
+        let entry = store.get(&key).unwrap();
+        assert_eq!(entry.failure(), None);
+        assert_eq!(entry.last_success_at(), Some(3_000));
+    }
+
+    /// 还没有任何快照就报错：存一份对应形状的失败占位，诊断命令和托盘看得到这次尝试。
+    #[test]
+    fn transport_error_on_an_empty_key_stores_a_failed_placeholder_of_its_shape() {
+        let store = QuotaStore::new();
+        let keys = [
+            (
+                QuotaSourceKey::client_login(AppType::Claude),
+                QuotaShape::Subscription,
+            ),
+            (
+                QuotaSourceKey::provider(AppType::Codex, "pid"),
+                QuotaShape::Script,
+            ),
+            (
+                QuotaSourceKey::account(QuotaAccountService::Copilot, "gh"),
+                QuotaShape::Script,
+            ),
+            (
+                QuotaSourceKey::account(QuotaAccountService::Codebuddy, "cb"),
+                QuotaShape::Codebuddy,
+            ),
+            (
+                QuotaSourceKey::account(QuotaAccountService::Workbuddy, "wb"),
+                QuotaShape::Workbuddy,
+            ),
+        ];
+        for (key, shape) in keys {
+            store.put_error_at(key.clone(), "boom", 5);
+            let entry = store.get(&key).unwrap();
+            assert_eq!(entry.raw().shape(), shape, "{key:?}");
+            assert!(!entry.raw().success());
+            assert_eq!(entry.failure(), Some(QuotaFailureKind::Transient));
+            assert_eq!(entry.last_success_at(), None);
+            assert!(entry.shown_at(6).is_none());
+        }
+    }
+
+    /// 带着「查不了」类别的成功数据（给的是上次查到的）：照常展示，但不算一次新的成功。
+    #[test]
+    fn unavailable_result_is_shown_without_counting_as_a_success() {
+        let store = QuotaStore::new();
+        let key = QuotaSourceKey::account(QuotaAccountService::Agy, "a");
+        store.put_at(key.clone(), fake_quota(true).unavailable().into(), 1_000);
+        let entry = store.get(&key).unwrap();
+        assert_eq!(entry.failure(), Some(QuotaFailureKind::Unavailable));
+        assert_eq!(entry.last_success_at(), None);
+        assert_eq!(
+            entry
+                .shown_at(1_000 + KEEP_LAST_GOOD_MS * 3)
+                .map(QuotaRaw::success),
+            Some(true)
+        );
     }
 
     #[test]
@@ -419,7 +748,7 @@ mod tests {
                     success: false,
                     last_success_at: None,
                     last_attempt_at: 10,
-                    failure: None,
+                    failure: Some(QuotaFailureKind::ConfigError),
                 },
             ]
         );

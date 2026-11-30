@@ -253,6 +253,7 @@ pub(crate) async fn get_agy_subscription_quota() -> Result<SubscriptionQuota, St
         ));
     };
     Ok(SubscriptionQuota {
+        failure_kind: None,
         tool: TOOL.to_string(),
         credential_status: CredentialStatus::Valid,
         credential_message: None,

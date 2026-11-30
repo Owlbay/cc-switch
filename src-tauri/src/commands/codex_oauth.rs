@@ -7,7 +7,7 @@
 
 use crate::proxy::providers::codex_oauth_auth::{CodexOAuthError, CodexOAuthManager};
 use crate::services::model_fetch::FetchedModel;
-use crate::services::quota::{QuotaAccountService, QuotaSourceKey};
+use crate::services::quota::{self, QuotaAccountService, QuotaSourceKey, QuotaTrigger};
 use crate::services::subscription::{query_codex_quota, CredentialStatus, SubscriptionQuota};
 use std::sync::Arc;
 use tauri::State;
@@ -28,8 +28,8 @@ pub struct CodexOAuthState(pub Arc<CodexOAuthManager>);
 #[tauri::command(rename_all = "camelCase")]
 pub async fn get_codex_oauth_quota(
     app: tauri::AppHandle,
-    app_state: State<'_, crate::store::AppState>,
     account_id: Option<String>,
+    trigger: Option<QuotaTrigger>,
     state: State<'_, CodexOAuthState>,
 ) -> Result<SubscriptionQuota, String> {
     let manager = &state.0;
@@ -43,21 +43,18 @@ pub async fn get_codex_oauth_quota(
         return Ok(SubscriptionQuota::not_found("codex_oauth"));
     };
 
-    let result = query_codex_oauth_quota_for(manager, &id).await;
     // Cache by the resolved account, even if the default/binding changes while
-    // the request is in flight. Transport errors retain the last good snapshot;
-    // authentication/HTTP failures replace it so the tray hides invalid quotas.
-    if let Ok(quota) = &result {
-        app_state.quota_store.put(
-            QuotaSourceKey::account(QuotaAccountService::Codex, id),
-            quota.clone(),
-        );
-        crate::tray::schedule_tray_refresh(&app);
-    }
-    result
+    // the request is in flight. Transport errors and transient upstream failures retain the
+    // last good snapshot; authentication failures replace it so the tray hides invalid quotas.
+    let key = QuotaSourceKey::account(QuotaAccountService::Codex, id);
+    let refreshed = quota::refresh_interactive(&app, key, trigger).await?;
+    Ok(refreshed
+        .raw
+        .into_subscription()
+        .unwrap_or_else(|| SubscriptionQuota::not_found("codex_oauth")))
 }
 
-async fn query_codex_oauth_quota_for(
+pub(crate) async fn query_codex_oauth_quota_for(
     manager: &CodexOAuthManager,
     id: &str,
 ) -> Result<SubscriptionQuota, String> {

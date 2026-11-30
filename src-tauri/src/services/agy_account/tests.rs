@@ -1019,6 +1019,7 @@ async fn last_quota_reads_stored_snapshot_without_touching_keychain() {
     *login.locked.lock().unwrap() = true;
 
     let saved = SubscriptionQuota {
+        failure_kind: None,
         tool: "agy".into(),
         credential_status: CredentialStatus::Valid,
         credential_message: None,

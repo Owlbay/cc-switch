@@ -378,6 +378,7 @@ pub(super) async fn identify_accounts(home: &Path, store: &Path) {
 
 fn quota_status(status: CredentialStatus, message: &str) -> SubscriptionQuota {
     SubscriptionQuota {
+        failure_kind: None,
         tool: "kimi_oauth".into(),
         credential_status: status,
         credential_message: Some(message.into()),
@@ -402,6 +403,7 @@ pub(super) async fn quota(
     // A card synced from another device has no node or no login here: show
     // nothing instead of an error.
     let not_here = || SubscriptionQuota {
+        failure_kind: None,
         credential_message: None,
         ..quota_status(CredentialStatus::NotFound, "")
     };

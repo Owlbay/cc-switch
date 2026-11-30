@@ -1,85 +1,35 @@
 import { describe, it, expect } from "vitest";
 import {
   resolveDisplayUsage,
-  isTransientUsageError,
   KEEP_LAST_GOOD_MS,
   type LastGoodUsage,
 } from "@/lib/query/queries";
 import type { UsageResult } from "@/types";
+import type { QuotaFailureKind } from "@/types/subscription";
 
-// keep-last-good 的纯决策逻辑：仅"瞬时/网络类"失败才在 KEEP_LAST_GOOD_MS 窗口内继续
-// 展示上一次成功；确定性失败（鉴权/空 key/未知供应商等）必须立即透出。
+// keep-last-good 的纯决策逻辑：仅后端标成"瞬时"（transient）的失败才在 KEEP_LAST_GOOD_MS
+// 窗口内继续展示上一次成功；确定性失败（鉴权/空 key/未知供应商等）必须立即透出。
+// 类别由后端取数处给出，这里不看报错文案。
 
 const ok = (remaining: number): UsageResult => ({
   success: true,
   data: [{ remaining, unit: "USD" }],
 });
-// 默认用网络类错误（瞬时），需要确定性失败时显式传入。
-const fail = (error = "Network error: connection reset"): UsageResult => ({
+// 默认是瞬时失败（上游 5xx），需要确定性失败时用 definite()。
+const fail = (
+  error = "API error (HTTP 502): bad gateway",
+  failureKind: QuotaFailureKind | undefined = "transient",
+): UsageResult => ({
   success: false,
   error,
+  failureKind,
 });
+const definite = (
+  error: string,
+  failureKind: QuotaFailureKind | undefined = "configError",
+): UsageResult => fail(error, failureKind);
 
 const T0 = 1_000_000_000_000; // 任意基准时刻（ms）
-
-describe("isTransientUsageError", () => {
-  it("网络类失败 → 瞬时（true）", () => {
-    expect(isTransientUsageError(fail("Network error: timed out"))).toBe(true);
-    expect(isTransientUsageError(fail("Request failed: timed out"))).toBe(true);
-    expect(isTransientUsageError(fail("请求失败: 连接超时"))).toBe(true);
-    expect(isTransientUsageError(fail("Failed to read response: eof"))).toBe(
-      true,
-    );
-    expect(isTransientUsageError(fail("读取响应失败: eof"))).toBe(true);
-  });
-
-  it("确定性失败 → 非瞬时（false），必须立即透出", () => {
-    expect(
-      isTransientUsageError(fail("Authentication failed (HTTP 401)")),
-    ).toBe(false);
-    expect(isTransientUsageError(fail("API key is empty"))).toBe(false);
-    expect(isTransientUsageError(fail("Unknown balance provider"))).toBe(false);
-    expect(isTransientUsageError(fail("Unknown coding plan provider"))).toBe(
-      false,
-    );
-    expect(isTransientUsageError(fail("API error (HTTP 400): bad"))).toBe(
-      false,
-    );
-    expect(isTransientUsageError(fail("Failed to parse response: x"))).toBe(
-      false,
-    );
-  });
-
-  it("HTTP 5xx / 429（限流）→ 瞬时（true）；其余 4xx → 非瞬时（false）", () => {
-    expect(isTransientUsageError(fail("API error (HTTP 500): oops"))).toBe(
-      true,
-    );
-    expect(
-      isTransientUsageError(fail("HTTP 503 Service Unavailable : x")),
-    ).toBe(true);
-    expect(
-      isTransientUsageError(fail("API error (HTTP 502): bad gateway")),
-    ).toBe(true);
-    // 429 是限流：稍后重试即可恢复，归瞬时——且不应清空 keep-last-good 快照
-    expect(
-      isTransientUsageError(fail("API error (HTTP 429): rate limited")),
-    ).toBe(true);
-    expect(isTransientUsageError(fail("HTTP 429 Too Many Requests : x"))).toBe(
-      true,
-    );
-    expect(
-      isTransientUsageError(fail("Authentication failed (HTTP 403)")),
-    ).toBe(false);
-    expect(
-      isTransientUsageError(fail("Authentication failed (HTTP 401)")),
-    ).toBe(false);
-  });
-
-  it("成功 / 无错误信息 → false", () => {
-    expect(isTransientUsageError(ok(1))).toBe(false);
-    expect(isTransientUsageError({ success: false })).toBe(false);
-  });
-});
 
 describe("resolveDisplayUsage (keep-last-good)", () => {
   it("成功结果：原样展示并记录为 lastGood，lastQueriedAt=获取时刻", () => {
@@ -113,9 +63,16 @@ describe("resolveDisplayUsage (keep-last-good)", () => {
     const prev: LastGoodUsage = { data: ok(42), at: T0 };
     const now = T0 + 1000; // 远在窗口内
     for (const failure of [
-      fail("Authentication failed (HTTP 401)"),
-      fail("API key is empty"),
-      fail("Unknown coding plan provider"),
+      definite("Authentication failed (HTTP 401)"),
+      definite("API key is empty"),
+      definite("Unknown coding plan provider"),
+      definite("Login expired", "loginExpired"),
+      definite("Token refresh pending", "tokenRefreshPending"),
+      definite("Not signed in", "noCredentials"),
+      definite("Not the current account", "unavailable"),
+      // 没带类别的失败按确定性处理，报错文案长得像网络错误也一样
+      definite("Network error: connection reset", undefined),
+      definite("API error (HTTP 500): oops", undefined),
     ]) {
       const r = resolveDisplayUsage(failure, now, prev, now);
       expect(r.data).toBe(failure); // 不掩盖 → 透出确定性失败
@@ -130,7 +87,7 @@ describe("resolveDisplayUsage (keep-last-good)", () => {
     expect(afterSuccess.lastGood).not.toBeNull();
     // 401 鉴权失败 → 透出失败并清空 lastGood
     const afterAuthFail = resolveDisplayUsage(
-      fail("Authentication failed (HTTP 401)"),
+      definite("Authentication failed (HTTP 401)"),
       T0 + 1000,
       afterSuccess.lastGood,
       T0 + 1000,
@@ -203,6 +160,7 @@ describe("resolveDisplayUsage（SubscriptionQuota 形状）", () => {
     error?: string | null;
     credentialStatus: string;
     queriedAt: number | null;
+    failureKind?: QuotaFailureKind | null;
   }
   const quotaOk = (queriedAt: number): QuotaLike => ({
     success: true,
@@ -210,18 +168,22 @@ describe("resolveDisplayUsage（SubscriptionQuota 形状）", () => {
     credentialStatus: "valid",
     queriedAt,
   });
-  const quotaFail = (error: string): QuotaLike => ({
+  const quotaFail = (
+    error: string,
+    failureKind: QuotaFailureKind,
+  ): QuotaLike => ({
     success: false,
     error,
     credentialStatus: "valid",
     queriedAt: null,
+    failureKind,
   });
 
   it("瞬时 5xx：窗口内继续展示上次成功的 quota（含其 queriedAt）", () => {
     const prev = { data: quotaOk(T0), at: T0 };
     const now = T0 + 1000;
     const r = resolveDisplayUsage(
-      quotaFail("API error (HTTP 502): bad gateway"),
+      quotaFail("API error (HTTP 502): bad gateway", "transient"),
       now,
       prev,
       now,
@@ -233,7 +195,7 @@ describe("resolveDisplayUsage（SubscriptionQuota 形状）", () => {
   it("确定性失败（token 过期）：立即透出并清空 lastGood", () => {
     const prev = { data: quotaOk(T0), at: T0 };
     const now = T0 + 1000;
-    const failure = quotaFail("OAuth token has expired");
+    const failure = quotaFail("OAuth token has expired", "loginExpired");
     const r = resolveDisplayUsage(failure, now, prev, now);
     expect(r.data).toBe(failure);
     expect(r.lastGood).toBeNull();
@@ -272,7 +234,7 @@ describe("resolveDisplayUsage（rejected：reject 保留的旧成功按窗口过
 
   it("reject 但保留的是确定性失败结果：照旧立即透出并清空 lastGood（rejected 只作用于成功值）", () => {
     const prev: LastGoodUsage = { data: ok(42), at: T0 };
-    const failure = fail("Authentication failed (HTTP 401)");
+    const failure = definite("Authentication failed (HTTP 401)");
     const r = resolveDisplayUsage(failure, T0 + 1000, prev, T0 + 1000, {
       rejected: true,
     });

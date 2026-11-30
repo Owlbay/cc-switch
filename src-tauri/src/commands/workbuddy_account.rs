@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::commands::auth::{map_workbuddy_account, ManagedAuthAccount};
 use crate::error::AppError;
+use crate::services::quota::{self, QuotaAccountService, QuotaSourceKey, QuotaTrigger};
 use crate::services::workbuddy_account::{
     WorkBuddyAccountManager, WorkBuddyLiveState, WorkBuddyQuota,
 };
@@ -137,19 +138,19 @@ fn open_workbuddy() -> Result<(), String> {
 }
 
 /// 这个 WorkBuddy 账号的套餐与积分。只有 WorkBuddy 正在运行、且它就是当前登着的号时才经
-/// WorkBuddy 的本地 IPC 只读查一次（5 分钟内走缓存，`force` 跳过）；其他情况给上次缓存的结果
-/// 和没刷新的原因。
+/// WorkBuddy 的本地 IPC 只读查一次；其他情况给上次查到的结果和没刷新的原因。自动发起的
+/// 查询 5 分钟内用上一次的结果（时效由统一刷新入口管），`trigger` 为 `manual`（用户点的
+/// 刷新）时重查。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn workbuddy_account_quota(
+    app: tauri::AppHandle,
     account_id: String,
-    force: Option<bool>,
-    state: tauri::State<'_, WorkBuddyAccountState>,
+    trigger: Option<QuotaTrigger>,
 ) -> Result<WorkBuddyQuota, String> {
-    crate::services::workbuddy_account::account_quota(
-        Arc::clone(&state.0),
-        account_id,
-        force.unwrap_or(false),
-    )
-    .await
-    .map_err(|error| error.to_string())
+    let key = QuotaSourceKey::account(QuotaAccountService::Workbuddy, account_id);
+    quota::refresh_interactive(&app, key, trigger)
+        .await?
+        .raw
+        .into_workbuddy()
+        .ok_or_else(|| "unexpected WorkBuddy quota shape".to_string())
 }

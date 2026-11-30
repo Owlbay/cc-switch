@@ -26,7 +26,8 @@ use crate::error::AppError;
 use crate::provider::Provider;
 use crate::provider_kind::ProviderKind;
 use crate::services::quota::{
-    QuotaAccountService, QuotaRaw, QuotaRuntime, QuotaSourceKey, QuotaStore,
+    self, QuotaAccountService, QuotaRaw, QuotaRequest, QuotaRuntime, QuotaSourceKey, QuotaStore,
+    QuotaTrigger,
 };
 use crate::store::AppState;
 
@@ -1182,10 +1183,14 @@ fn cached_usage_view(
     // 只按这个来源自己的键读，没有就不显示：绑号卡不拿别的号、客户端登录或供应商脚本
     // 留下的快照顶替；卡片查到的和托盘悬停查到的写在同一个键下，两边不会各说各的。
     quota_store
-        .with_entry(key?, |entry| match entry.raw() {
-            QuotaRaw::Subscription(quota) => format_subscription_quota(texts, quota),
+        .with_entry(key?, |entry| match entry.shown() {
+            Some(QuotaRaw::Subscription(quota)) => format_subscription_quota(texts, quota),
             // Copilot/coding_plan/balance/自定义脚本
-            QuotaRaw::Script(result) => format_script_result(texts, result),
+            Some(QuotaRaw::Script(result)) => format_script_result(texts, result),
+            // 这两种形状的应用不在托盘里
+            Some(QuotaRaw::Codebuddy(_) | QuotaRaw::Workbuddy(_)) => None,
+            // 瞬时失败、上一次成功的结果已经不可信（或从没成功过）：和卡片一样按失败显示
+            None => Some(QuotaView::Failed(QuotaFailure::Other)),
         })
         .flatten()
 }
@@ -2546,7 +2551,7 @@ fn cached_reset_credits(quota_store: &QuotaStore, key: Option<&QuotaSourceKey>) 
     })?;
     quota_store
         .with_entry(key, |entry| {
-            let credits = entry.raw().as_subscription()?.reset_credits.as_ref()?;
+            let credits = entry.shown()?.as_subscription()?.reset_credits.as_ref()?;
             Some(credits.expires_at.len())
         })
         .flatten()
@@ -3591,8 +3596,8 @@ pub fn handle_tray_menu_event(app: &tauri::AppHandle, event_id: &str) {
 
 // ─── 额度刷新 ─────────────────────────────────────────────────────────────────
 
+/// 悬停刷新的节流：上次触发的时间（最小间隔见 `quota::TRAY_HOVER_MAX_AGE`）。
 static LAST_TRAY_USAGE_REFRESH: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-const MIN_TRAY_USAGE_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// 合并多次快速触发的"usage 标题软更新"：批量刷新期间多个 usage 命令
 /// 同时成功时，只会产生一次就地 `set_text` 批量调用。走软更新而不是
@@ -3613,24 +3618,23 @@ pub fn schedule_tray_refresh(app: &tauri::AppHandle) {
     });
 }
 
-/// 并行刷新每个可见应用"在用的那家"的用量；成功 / 失败结果都通过各
-/// command 的 write-through 逻辑写入额度仓库，单次标题更新由
-/// `schedule_tray_refresh` 做合并。内部 10 秒节流防止鼠标悬停反复进出时
-/// 雪崩请求；互斥锁被毒化时以上次状态为准继续推进，不会永久阻塞。
+/// 并行刷新每个可见应用"在用的那家"的用量：对解析出的来源键调统一刷新入口
+/// （`quota::refresh`），结果由它写入额度仓库，单次标题更新由 `schedule_tray_refresh`
+/// 做合并。内部 10 秒节流防止鼠标悬停反复进出时雪崩请求；互斥锁被毒化时以上次状态为准
+/// 继续推进，不会永久阻塞。
 ///
-/// 刷新面与 `usage_view` 的展示面严格对齐 —— 每次悬停最多发
-/// `TRAY_APPS.len()` 个用量查询；按供应商用量开关查询，Codex 托管账号
-/// 未保存开关时与卡片一致默认启用。Antigravity 绑号的官方卡按 `AGY_TRAY_QUOTA_REUSE`
-/// 问 agy（只有 agy 现在登着的号会真的查，别的号读最后一次查到的）。
+/// 刷新面与 `usage_view` 的展示面严格对齐 —— 每次悬停最多发 `TRAY_APPS.len()` 个用量
+/// 查询。要不要真的查由刷新入口决定：开了「只手动查询额度」时不替官方账号查（托盘照常
+/// 显示上次的缓存）；刚查过的不重查（Antigravity 要起 agy，5 分钟内查过就不再查，且只有
+/// agy 现在登着的号会真的查，别的号读最后一次查到的）。
 pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
-    use crate::commands::CopilotAuthState;
     use futures::future::join_all;
 
     {
         let mut guard = LAST_TRAY_USAGE_REFRESH.lock_recover();
         let now = std::time::Instant::now();
         if let Some(last) = *guard {
-            if now.duration_since(last) < MIN_TRAY_USAGE_REFRESH_INTERVAL {
+            if now.duration_since(last) < quota::TRAY_HOVER_MAX_AGE {
                 return;
             }
         }
@@ -3644,13 +3648,11 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
     // 与 `create_tray_menu` 保持一致：用户隐藏的 app 不参与外部 API 查询，
     // 避免在未使用的 app 上浪费请求、撞 rate limit 或反复触发鉴权失败日志。
     let settings = crate::settings::get_settings();
-    let official_manual_only = settings.official_quota_manual_only;
     let runtime = QuotaRuntime::load();
 
     let mut usage_futures = Vec::new();
 
     for app_type in &shown_tray_apps(&settings) {
-        let app_type_str = app_type.as_str();
         let log_name = app_type.display_name();
 
         // 解析在用的那家；未设置 / 出错都静默跳过，与 create_tray_menu 的行为保持一致。
@@ -3677,105 +3679,14 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
             }
         };
 
-        if let Some(key) = tray_usage_key(app_type, &current, &runtime)
-            .filter(|key| auto_refresh_allowed(key, official_manual_only))
-        {
-            let app_clone = app.clone();
-            let state = app.state::<AppState>();
-            let copilot_state = app.state::<CopilotAuthState>();
-            let xai_state = app.state::<crate::commands::XaiOAuthState>();
-            let provider_id = current_id.clone();
-            let app_str = app_type_str.to_string();
+        if let Some(key) = tray_usage_key(app_type, &current, &runtime) {
+            let max_age = quota::tray_max_age(&key);
+            // 托盘不显示套餐，不多问那一次
+            let request = QuotaRequest::new(key).for_card(app_type.clone(), &current_id);
             usage_futures.push(async move {
-                let result = match key {
-                    QuotaSourceKey::Account {
-                        service,
-                        account_id,
-                    } => match service {
-                        QuotaAccountService::Codex => {
-                            let codex_state = app.state::<crate::commands::CodexOAuthState>();
-                            crate::commands::get_codex_oauth_quota(
-                                app_clone,
-                                state,
-                                Some(account_id),
-                                codex_state,
-                            )
-                            .await
-                            .map(|_| ())
-                        }
-                        QuotaAccountService::Claude => {
-                            crate::commands::get_claude_account_quota(app_clone, state, account_id)
-                                .await
-                                .map(|_| ())
-                        }
-                        QuotaAccountService::Xai => {
-                            // 托盘不显示套餐，不多问那一次
-                            crate::commands::query_and_cache_xai_account(
-                                &app_clone,
-                                &state,
-                                &xai_state,
-                                Some(account_id),
-                                false,
-                            )
-                            .await
-                            .map(|_| ())
-                        }
-                        QuotaAccountService::Agy => {
-                            // 只有 agy 现在登着的号会真的起 agy 查；别的号读切走前最后一次的
-                            let accounts = app.state::<crate::commands::AgyAccountState>();
-                            match crate::commands::agy_quota(
-                                &accounts.0,
-                                Some(&account_id),
-                                AGY_TRAY_QUOTA_REUSE,
-                            )
-                            .await
-                            {
-                                Ok(quota) => {
-                                    crate::commands::remember_account_quota(
-                                        &app_clone,
-                                        state.inner(),
-                                        account_id,
-                                        &quota,
-                                    );
-                                    Ok(())
-                                }
-                                Err(e) => Err(e),
-                            }
-                        }
-                        // Copilot 账号的额度经脚本查询路径取，结果按账号存
-                        QuotaAccountService::Copilot => crate::commands::queryProviderUsage(
-                            app_clone,
-                            state,
-                            copilot_state,
-                            xai_state,
-                            provider_id.clone(),
-                            app_str,
-                        )
-                        .await
-                        .map(|_| ()),
-                        // 这几家的应用不在托盘里
-                        QuotaAccountService::Kimi
-                        | QuotaAccountService::Codebuddy
-                        | QuotaAccountService::Workbuddy => Ok(()),
-                    },
-                    QuotaSourceKey::ClientLogin { .. } => {
-                        crate::commands::get_subscription_quota(app_clone, state, app_str)
-                            .await
-                            .map(|_| ())
-                    }
-                    QuotaSourceKey::Provider { .. } => crate::commands::queryProviderUsage(
-                        app_clone,
-                        state,
-                        copilot_state,
-                        xai_state,
-                        provider_id.clone(),
-                        app_str,
-                    )
-                    .await
-                    .map(|_| ()),
-                };
+                let result = quota::refresh(app, request, max_age, QuotaTrigger::Auto).await;
                 if let Err(e) = result {
-                    log::debug!("[Tray] 刷新{log_name}供应商 {provider_id} 用量失败: {e}");
+                    log::debug!("[Tray] 刷新{log_name}供应商 {current_id} 用量失败: {e}");
                 }
             });
         }
@@ -3784,32 +3695,17 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
     join_all(usage_futures).await;
 }
 
-/// 托盘替 agy 当前登录的号查额度时，这么久内查过就不再起 agy（`/usage` 要启动 agy，七八秒）。
-const AGY_TRAY_QUOTA_REUSE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
-
-/// 托盘自己发起的额度查询（悬停、面板弹出）能不能查这一家。「自动查询额度」关着时
-/// 不替官方账号查（托盘照常显示上次的缓存）；第三方余额脚本不是官方账号，照常刷新。
-fn auto_refresh_allowed(key: &QuotaSourceKey, official_manual_only: bool) -> bool {
-    !official_manual_only || !key.is_official_account()
-}
-
-/// 托盘面板发起过的脚本额度查询：(应用, 供应商 id) → 上次查询时间。
-static PANEL_SCRIPT_QUERIES: LazyLock<Mutex<HashMap<(AppType, String), std::time::Instant>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
 /// 托盘面板弹出时：子面板里每一家都写额度，不在用的那几家也要有数据。开了自动查询的脚本
-/// 供应商（余额、套餐），缓存里还没有、或距面板上次替它查已超过它自己的自动查询间隔，就在
-/// 后台补查一次——和主界面供应商卡片是同一个查询，结果写进额度仓库后面板跟着刷新。
+/// 供应商（余额、套餐），仓库里还没有、或上次查询已超过它自己的自动查询间隔，就在后台
+/// 补查一次——和主界面供应商卡片是同一个刷新入口，结果写进额度仓库后面板跟着刷新。
 /// 自动查询间隔为 0（关掉了）的不查；在用的那家由 `refresh_all_usage_in_tray` 负责。
 pub(crate) async fn refresh_panel_provider_usage(app: &tauri::AppHandle) {
-    use crate::commands::CopilotAuthState;
     use futures::future::join_all;
 
     let Some(app_state) = app.try_state::<AppState>() else {
         return;
     };
     let settings = crate::settings::get_settings();
-    let official_manual_only = settings.official_quota_manual_only;
     let runtime = QuotaRuntime::load();
     let mut due = Vec::new();
     for app_type in &shown_tray_apps(&settings) {
@@ -3821,7 +3717,7 @@ pub(crate) async fn refresh_panel_provider_usage(app: &tauri::AppHandle) {
             }
         };
         for (id, provider) in &rows {
-            let Some(source) = crate::services::quota::resolve(app_type, provider, &runtime) else {
+            let Some(source) = quota::resolve(app_type, provider, &runtime) else {
                 continue;
             };
             // 只补查经脚本查询取数的来源（余额、套餐、Copilot）；间隔为 0 是关掉了自动查询
@@ -3830,47 +3726,27 @@ pub(crate) async fn refresh_panel_provider_usage(app: &tauri::AppHandle) {
             else {
                 continue;
             };
-            if interval_minutes == 0 || !auto_refresh_allowed(&key, official_manual_only) {
+            if interval_minutes == 0 {
                 continue;
             }
-            let interval = std::time::Duration::from_secs(interval_minutes * 60);
-            let cached = app_state.quota_store.contains(&key);
-            let key = (app_type.clone(), id.clone());
-            let mut queried = PANEL_SCRIPT_QUERIES.lock_recover();
-            let is_due = match queried.get(&key) {
-                Some(at) => at.elapsed() >= interval,
-                // 主界面已经查过（缓存里有）：从现在起算间隔
-                None => !cached,
-            };
-            if is_due || !queried.contains_key(&key) {
-                queried.insert(key, std::time::Instant::now());
-            }
-            if is_due {
-                due.push((app_type.clone(), id.clone()));
-            }
+            // 这张卡自己的自动查询间隔就是时效：间隔内查过就不再查
+            let max_age = std::time::Duration::from_secs(interval_minutes * 60);
+            let request = QuotaRequest::new(key).for_card(app_type.clone(), id);
+            due.push((app_type.clone(), id.clone(), request, max_age));
         }
     }
 
-    let queries = due.into_iter().map(|(app_type, provider_id)| {
-        let app = app.clone();
-        async move {
-            let result = crate::commands::queryProviderUsage(
-                app.clone(),
-                app.state::<AppState>(),
-                app.state::<CopilotAuthState>(),
-                app.state::<crate::commands::XaiOAuthState>(),
-                provider_id.clone(),
-                app_type.as_str().to_string(),
-            )
-            .await;
+    let queries = due
+        .into_iter()
+        .map(|(app_type, provider_id, request, max_age)| async move {
+            let result = quota::refresh(app, request, max_age, QuotaTrigger::Auto).await;
             if let Err(e) = result {
                 log::debug!(
                     "[Tray] 刷新{}供应商 {provider_id} 用量失败: {e}",
                     app_type.display_name()
                 );
             }
-        }
-    });
+        });
     join_all(queries).await;
 }
 

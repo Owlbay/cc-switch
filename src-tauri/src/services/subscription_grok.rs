@@ -683,7 +683,8 @@ pub(crate) async fn query_grok_quota(
             tool_label,
             CredentialStatus::Valid,
             format!("API error (HTTP {status}): {body}"),
-        ));
+        )
+        .with_http_status(status));
     }
 
     if let Some(code) = header_status {
@@ -735,6 +736,7 @@ pub(crate) async fn query_grok_quota(
     };
 
     Ok(SubscriptionQuota {
+        failure_kind: None,
         tool: tool_label.to_string(),
         credential_status: CredentialStatus::Valid,
         credential_message: None,

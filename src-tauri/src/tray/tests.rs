@@ -418,12 +418,13 @@ fn copilot_proxy_without_usage_config_still_shows_quota_in_tray() {
     for app in [AppType::Codex, AppType::Claude, AppType::GrokBuild] {
         assert_eq!(tray_usage_key(&app, &copilot, &runtime), Some(key.clone()));
     }
-    assert!(auto_refresh_allowed(&key, false));
-    assert!(!auto_refresh_allowed(&key, true));
+    // 官方账号的键：开了「只手动查询额度」时刷新入口不替它自动查
+    assert!(key.is_official_account());
 
     // 缓存里有 Copilot 结果时面板行 / 在用行都能读到
     let cache = QuotaStore::new();
     let result = UsageResult {
+        failure_kind: None,
         success: true,
         data: Some(vec![UsageData {
             plan_name: Some("copilot_pro".to_string()),
@@ -437,7 +438,7 @@ fn copilot_proxy_without_usage_config_still_shows_quota_in_tray() {
         }]),
         error: None,
     };
-    cache.put(key, result.clone());
+    cache.seed(key, result.clone());
     assert!(super::usage_view(
         &cache,
         &zh(),
@@ -453,7 +454,7 @@ fn copilot_proxy_without_usage_config_still_shows_quota_in_tray() {
         tray_usage_source(&AppType::Codex, &copilot),
         Some(QuotaSourceKey::provider(AppType::Codex, "copilot"))
     );
-    cache.put(
+    cache.seed(
         QuotaSourceKey::provider(AppType::Codex, "copilot".to_string()),
         result,
     );
@@ -467,9 +468,9 @@ fn manual_only_quota_skips_official_accounts_but_not_third_party_scripts() {
         account_key(QuotaAccountService::Claude, "acct"),
         QuotaSourceKey::client_login(AppType::Claude),
     ];
+    // 开了「只手动查询额度」时刷新入口只拦官方账号的键（见 `quota::refresh` 的测试）
     for key in &official {
-        assert!(auto_refresh_allowed(key, false));
-        assert!(!auto_refresh_allowed(key, true));
+        assert!(key.is_official_account());
     }
 
     // 以前经脚本路径查官方账号的：Copilot 卡、xAI OAuth（官方订阅模板）。现在都归到账号键，
@@ -487,19 +488,16 @@ fn manual_only_quota_skips_official_accounts_but_not_third_party_scripts() {
     ] {
         let key = tray_usage_key(&AppType::Claude, provider, &runtime);
         assert_eq!(key, Some(expected.clone()));
-        assert!(auto_refresh_allowed(&expected, false));
-        assert!(!auto_refresh_allowed(&expected, true));
+        assert!(expected.is_official_account());
     }
 
     // 第三方余额 / 套餐脚本不是官方账号，照常刷新。
-    assert!(auto_refresh_allowed(
-        &QuotaSourceKey::provider(AppType::Claude, "script"),
-        true
-    ));
+    assert!(!QuotaSourceKey::provider(AppType::Claude, "script").is_official_account());
 }
 
 fn make_quota(tool: &str, success: bool, tiers: Vec<QuotaTier>) -> SubscriptionQuota {
     SubscriptionQuota {
+        failure_kind: None,
         tool: tool.to_string(),
         credential_status: CredentialStatus::Valid,
         credential_message: None,
@@ -539,9 +537,71 @@ fn usage_data(plan_name: Option<&str>, utilization: f64) -> UsageData {
 
 fn usage_result(success: bool, data: Vec<UsageData>) -> UsageResult {
     UsageResult {
+        failure_kind: None,
         success,
         data: if data.is_empty() { None } else { Some(data) },
         error: None,
+    }
+}
+
+/// 托盘和卡片对同一次失败的表现一致：瞬时失败时继续显示上一次成功的额度，从没成功过
+/// 的按失败显示；确定性失败立即透出；没登录、令牌待刷新、登录过期各自的表现不变。
+#[test]
+fn transient_failures_keep_the_last_good_quota_and_definite_ones_show_at_once() {
+    use crate::services::quota::QuotaFailureKind;
+    use crate::services::subscription::CredentialStatus;
+
+    let texts = TrayTexts::from_language("zh");
+    let key = QuotaSourceKey::client_login(AppType::Claude);
+    let view = |store: &QuotaStore| cached_usage_view(store, &texts, Some(&key));
+    let failed = |status: CredentialStatus, kind: Option<QuotaFailureKind>| SubscriptionQuota {
+        failure_kind: kind,
+        credential_status: status,
+        ..make_quota("claude", false, vec![])
+    };
+    let good = make_quota("claude", true, vec![tier("five_hour", 40.0)]);
+    let transient = || failed(CredentialStatus::Valid, Some(QuotaFailureKind::Transient));
+
+    // 从没成功过的瞬时失败（结果或报错）：按失败显示
+    let store = QuotaStore::new();
+    store.seed(key.clone(), transient());
+    assert_eq!(view(&store), Some(QuotaView::Failed(QuotaFailure::Other)));
+    let store = QuotaStore::new();
+    store.seed_error(key.clone(), "Network error: timed out");
+    assert_eq!(view(&store), Some(QuotaView::Failed(QuotaFailure::Other)));
+
+    // 成功之后的瞬时失败（上游 5xx、网络报错）：继续显示上一次成功的额度
+    let store = QuotaStore::new();
+    store.seed(key.clone(), good.clone());
+    let shown = view(&store);
+    assert!(matches!(shown, Some(QuotaView::Lines(_))));
+    store.seed(key.clone(), transient());
+    assert_eq!(view(&store), shown);
+    store.seed_error(key.clone(), "Network error: timed out");
+    assert_eq!(view(&store), shown);
+
+    // 确定性失败立即透出，各有各的表现
+    let cases = [
+        (
+            CredentialStatus::Valid,
+            Some(QuotaView::Failed(QuotaFailure::Other)),
+        ),
+        (
+            CredentialStatus::Expired,
+            Some(QuotaView::Failed(QuotaFailure::LoginExpired)),
+        ),
+        (
+            CredentialStatus::RefreshPending,
+            Some(QuotaView::Failed(QuotaFailure::TokenRefreshPending)),
+        ),
+        (CredentialStatus::NotFound, None),
+        (CredentialStatus::ParseError, None),
+    ];
+    for (status, expected) in cases {
+        let store = QuotaStore::new();
+        store.seed(key.clone(), good.clone());
+        store.seed(key.clone(), failed(status.clone(), None));
+        assert_eq!(view(&store), expected, "{status:?}");
     }
 }
 
@@ -1046,7 +1106,7 @@ fn grok_bound_card_tray_quota_comes_from_the_account_cache_only() {
     // 应用级订阅缓存里有别人的额度，也不能拿来显示
     let mut other = crate::services::subscription::SubscriptionQuota::not_found("grokbuild");
     other.success = true;
-    cache.put(QuotaSourceKey::client_login(AppType::GrokBuild), other);
+    cache.seed(QuotaSourceKey::client_login(AppType::GrokBuild), other);
     assert!(cached_usage_view(&cache, &texts, Some(&source)).is_none());
 }
 
@@ -1097,7 +1157,7 @@ fn xai_oauth_card_tray_quota_reads_its_account_cache() {
     let source = tray_usage_source(&AppType::Codex, &xai_oauth_provider(Some("xai-1"), None));
     let view = || cached_usage_view(&cache, &en(), source.as_ref());
     assert_eq!(view(), None);
-    cache.put(
+    cache.seed(
         QuotaSourceKey::account(QuotaAccountService::Xai, "xai-1".to_string()),
         make_quota("xai_oauth", true, vec![tier(TIER_FIVE_HOUR, 25.0)]),
     );
@@ -1487,12 +1547,12 @@ fn claude_bound_card_tray_usage_defaults_on_and_reads_its_account() {
         ))
         .map(|(text, _)| text)
     };
-    cache.put(
+    cache.seed(
         QuotaSourceKey::client_login(AppType::Claude),
         make_quota("claude", true, vec![tier(TIER_FIVE_HOUR, 99.0)]),
     );
     assert_eq!(label(), None);
-    cache.put(
+    cache.seed(
         QuotaSourceKey::account(QuotaAccountService::Claude, "acct-1".to_string()),
         make_quota("claude", true, vec![tier(TIER_FIVE_HOUR, 25.0)]),
     );
@@ -1612,23 +1672,23 @@ fn managed_codex_tray_uses_bound_account_after_switch_or_rebind() {
         ))
         .map(|(text, _)| text)
     };
-    cache.put(
+    cache.seed(
         QuotaSourceKey::client_login(AppType::Codex),
         make_quota("codex", true, vec![tier(TIER_FIVE_HOUR, 99.0)]),
     );
-    cache.put(
+    cache.seed(
         QuotaSourceKey::provider(AppType::Codex, first.id.clone()),
         usage_result(true, vec![usage_data(Some(TIER_FIVE_HOUR), 99.0)]),
     );
     // Neither CLI nor stale provider-scoped data may fill an account miss.
     assert_eq!(label(&first), None);
-    cache.put(
+    cache.seed(
         QuotaSourceKey::account(QuotaAccountService::Codex, "account-1".to_string()),
         make_quota("codex_oauth", true, vec![tier(TIER_FIVE_HOUR, 12.0)]),
     );
     assert_eq!(label(&first).as_deref(), Some("5-hour 88% left"));
     assert_eq!(label(&second), None);
-    cache.put(
+    cache.seed(
         QuotaSourceKey::account(QuotaAccountService::Codex, "account-2".to_string()),
         make_quota("codex_oauth", true, vec![tier(TIER_FIVE_HOUR, 25.0)]),
     );
@@ -1637,7 +1697,7 @@ fn managed_codex_tray_uses_bound_account_after_switch_or_rebind() {
     second.id = first.id.clone();
     assert_eq!(label(&second).as_deref(), Some("5-hour 75% left"));
     // A late response for the previous account cannot overwrite this label.
-    cache.put(
+    cache.seed(
         QuotaSourceKey::account(QuotaAccountService::Codex, "account-1".to_string()),
         make_quota("codex_oauth", true, vec![tier(TIER_FIVE_HOUR, 40.0)]),
     );
@@ -1647,7 +1707,7 @@ fn managed_codex_tray_uses_bound_account_after_switch_or_rebind() {
     let disabled = codex_provider(Some("account-2"), Some(false));
     assert_eq!(label(&disabled), None);
     assert_eq!(label(&second).as_deref(), Some("5-hour 75% left"));
-    cache.put(
+    cache.seed(
         QuotaSourceKey::account(QuotaAccountService::Codex, "account-2".to_string()),
         SubscriptionQuota::error(
             "codex_oauth",
@@ -1668,11 +1728,11 @@ fn native_codex_tray_still_uses_cli_subscription() {
     let cache = QuotaStore::new();
     let mut native = codex_provider(None, Some(true));
     native.id = crate::database::CODEX_OFFICIAL_PROVIDER_ID.to_string();
-    cache.put(
+    cache.seed(
         QuotaSourceKey::account(QuotaAccountService::Codex, "account-1".to_string()),
         make_quota("codex_oauth", true, vec![tier(TIER_FIVE_HOUR, 12.0)]),
     );
-    cache.put(
+    cache.seed(
         QuotaSourceKey::client_login(AppType::Codex),
         make_quota("codex", true, vec![tier(TIER_FIVE_HOUR, 25.0)]),
     );
@@ -1701,12 +1761,12 @@ fn cli_subscription_tray_reads_the_cache_the_card_writes() {
     let view = || usage_view(&cache, &en(), &AppType::Claude, &native, &native.id);
 
     // 脚本缓存里的同供应商结果不能盖住订阅缓存。
-    cache.put(
+    cache.seed(
         QuotaSourceKey::provider(AppType::Claude, native.id.clone()),
         usage_result(true, vec![usage_data(Some(TIER_FIVE_HOUR), 99.0)]),
     );
     assert_eq!(view(), None);
-    cache.put(
+    cache.seed(
         QuotaSourceKey::client_login(AppType::Claude),
         SubscriptionQuota::error(
             "claude",
@@ -1718,7 +1778,7 @@ fn cli_subscription_tray_reads_the_cache_the_card_writes() {
         view(),
         Some(QuotaView::Failed(QuotaFailure::TokenRefreshPending))
     );
-    cache.put(
+    cache.seed(
         QuotaSourceKey::client_login(AppType::Claude),
         make_quota("claude", true, vec![tier(TIER_FIVE_HOUR, 25.0)]),
     );

@@ -6,7 +6,7 @@ import {
   type QuotaDetail,
 } from "@/lib/api/copilot";
 import type { QuotaTier } from "@/types/subscription";
-import { isManualIdle, useQuotaPolicy } from "./quotaPolicy";
+import { useQuotaQuery } from "./quotaPolicy";
 
 const REFETCH_INTERVAL = 5 * 60 * 1000; // 5 minutes
 
@@ -69,11 +69,10 @@ export function useCopilotQuota(
   accountId: string | null,
   options: UseCopilotQuotaOptions = {},
 ) {
-  const { enabled = true } = options;
-  const policy = useQuotaPolicy();
-  const autoAllowed = policy.autoAllowed;
-  const autoQuery = autoAllowed && (options.autoQuery ?? false);
-  const query = useQuery<CopilotQuota>({
+  const { enabled = true, autoQuery = false } = options;
+  // 这条查询返回 GitHub 的原始用量（三项额度各带重置时间），不经后端的额度仓库：
+  // 「只手动查询额度」由 useQuotaQuery 在前端把关
+  return useQuotaQuery<CopilotQuota>({
     queryKey: ["copilot", "quota", accountId ?? "default"],
     queryFn: async (): Promise<CopilotQuota> => {
       const usage = accountId
@@ -120,14 +119,13 @@ export function useCopilotQuota(
         queriedAt: Date.now(),
       };
     },
-    enabled: autoAllowed && enabled,
+    enabled,
     refetchInterval: autoQuery ? REFETCH_INTERVAL : false,
     refetchIntervalInBackground: autoQuery,
     refetchOnWindowFocus: autoQuery,
     staleTime: REFETCH_INTERVAL,
     retry: 1,
   });
-  return { ...query, manualIdle: isManualIdle(policy, query) };
 }
 
 /** Copilot CLI 当前登录的账号（官方卡没绑授权中心账号时，额度跟着它查）。 */

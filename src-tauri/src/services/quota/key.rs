@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::store::QuotaShape;
 use crate::app_config::AppType;
 
 /// 登录中心托管账号所属的服务。
@@ -61,6 +62,24 @@ impl QuotaSourceKey {
         Self::Provider {
             app,
             provider_id: provider_id.into(),
+        }
+    }
+
+    /// 这个键下存的原始结果是哪种形状。Copilot 账号的额度经脚本查询路径取，是脚本结果。
+    pub fn shape(&self) -> QuotaShape {
+        match self {
+            Self::ClientLogin { .. } => QuotaShape::Subscription,
+            Self::Account { service, .. } => match service {
+                QuotaAccountService::Codex
+                | QuotaAccountService::Claude
+                | QuotaAccountService::Xai
+                | QuotaAccountService::Agy
+                | QuotaAccountService::Kimi => QuotaShape::Subscription,
+                QuotaAccountService::Copilot => QuotaShape::Script,
+                QuotaAccountService::Codebuddy => QuotaShape::Codebuddy,
+                QuotaAccountService::Workbuddy => QuotaShape::Workbuddy,
+            },
+            Self::Provider { .. } => QuotaShape::Script,
         }
     }
 

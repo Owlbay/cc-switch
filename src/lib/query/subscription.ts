@@ -4,7 +4,6 @@ import {
   useQuery,
   useQueryClient,
   type QueryClient,
-  type UseQueryResult,
 } from "@tanstack/react-query";
 import { subscriptionApi } from "@/lib/api/subscription";
 import { kimiOAuthApi } from "@/lib/api/kimiOAuth";
@@ -13,6 +12,7 @@ import type { AppId } from "@/lib/api/types";
 import type { ProviderMeta } from "@/types";
 import type {
   ClaudeAccountPlan,
+  ClaudeAccountQuota,
   SubscriptionQuota,
 } from "@/types/subscription";
 import type { ManagedAuthStatus } from "@/lib/api/auth";
@@ -24,7 +24,7 @@ import {
   managedAuthStatusQueryKey,
 } from "./managedAuth";
 import { resolveDisplayUsage, type LastGoodSnapshot } from "./queries";
-import { isManualIdle, useQuotaPolicy, type QuotaPolicy } from "./quotaPolicy";
+import { useQuotaQuery, type QuotaQueryResult } from "./quotaPolicy";
 import { extractErrorMessage } from "@/utils/errorUtils";
 
 const REFETCH_INTERVAL = 5 * 60 * 1000; // 5 minutes
@@ -180,9 +180,8 @@ const QUERY_REJECTED_PLACEHOLDER: SubscriptionQuota = {
  * 避免用上一个账号的额度掩盖新账号的瞬时失败。
  */
 function useQuotaKeepLastGood(
-  query: UseQueryResult<SubscriptionQuota>,
+  query: QuotaQueryResult<SubscriptionQuota>,
   scopeKey: string,
-  policy: QuotaPolicy,
 ) {
   const lastGoodRef = useRef<{
     key: string;
@@ -201,8 +200,6 @@ function useQuotaKeepLastGood(
   lastGoodRef.current.snap = lastGood;
   return {
     ...query,
-    /** 只手动查询、还没查过：给界面放「点刷新查询额度」 */
-    manualIdle: isManualIdle(policy, query),
     data:
       data ??
       (query.isError
@@ -216,6 +213,7 @@ function useQuotaKeepLastGood(
 
 /**
  * 开了自动查询时按 `minutes` 分钟轮询（至少 1 分钟），后台和窗口聚焦时也重取；没开或间隔为 0 时都不重取。
+ * 「只手动查询额度」开着时 `useQuotaQuery` 会把这些都关掉。
  */
 function autoRefetch(
   autoQuery: boolean,
@@ -240,13 +238,11 @@ export function useSubscriptionQuota(
   autoQuery = false,
   autoQueryIntervalMinutes = 5,
 ) {
-  const policy = useQuotaPolicy();
-  const autoAllowed = policy.autoAllowed;
-  const query = useQuery({
+  const query = useQuotaQuery({
     queryKey: subscriptionKeys.quota(appId),
-    queryFn: () => subscriptionApi.getQuota(appId),
-    enabled: autoAllowed && enabled && appHas(appId, "officialSubscription"),
-    ...autoRefetch(autoAllowed && autoQuery, autoQueryIntervalMinutes),
+    queryFn: (trigger) => subscriptionApi.getQuota(appId, trigger),
+    enabled: enabled && appHas(appId, "officialSubscription"),
+    ...autoRefetch(autoQuery, autoQueryIntervalMinutes),
     staleTime:
       autoQueryIntervalMinutes > 0
         ? Math.max(autoQueryIntervalMinutes, 1) * 60 * 1000
@@ -254,7 +250,7 @@ export function useSubscriptionQuota(
     retry: 1,
   });
 
-  return useQuotaKeepLastGood(query, appId, policy);
+  return useQuotaKeepLastGood(query, appId);
 }
 
 export interface UseCodexOauthQuotaOptions {
@@ -281,13 +277,12 @@ export function useCodexOauthQuotaByAccountId(
     autoQuery = false,
     autoQueryIntervalMinutes = 5,
   } = options;
-  const policy = useQuotaPolicy();
-  const autoAllowed = policy.autoAllowed;
-  const query = useQuery({
+  const query = useQuotaQuery({
     queryKey: ["codex_oauth", "quota", accountId ?? "default"],
-    queryFn: () => subscriptionApi.getCodexOauthQuota(accountId),
-    enabled: autoAllowed && enabled,
-    ...autoRefetch(autoAllowed && autoQuery, autoQueryIntervalMinutes),
+    queryFn: (trigger) =>
+      subscriptionApi.getCodexOauthQuota(accountId, trigger),
+    enabled,
+    ...autoRefetch(autoQuery, autoQueryIntervalMinutes),
     staleTime:
       autoQueryIntervalMinutes > 0
         ? Math.max(autoQueryIntervalMinutes, 1) * 60 * 1000
@@ -295,7 +290,7 @@ export function useCodexOauthQuotaByAccountId(
     retry: 1,
   });
 
-  return useQuotaKeepLastGood(query, accountId ?? "default", policy);
+  return useQuotaKeepLastGood(query, accountId ?? "default");
 }
 
 /**
@@ -341,13 +336,11 @@ export function useXaiOauthQuotaByAccountId(
     autoQuery = false,
     autoQueryIntervalMinutes = 5,
   } = options;
-  const policy = useQuotaPolicy();
-  const autoAllowed = policy.autoAllowed;
-  const query = useQuery({
+  const query = useQuotaQuery({
     queryKey: ["xai_oauth", "quota", accountId ?? "default"],
-    queryFn: () => subscriptionApi.getXaiOauthQuota(accountId),
-    enabled: autoAllowed && enabled,
-    ...autoRefetch(autoAllowed && autoQuery, autoQueryIntervalMinutes),
+    queryFn: (trigger) => subscriptionApi.getXaiOauthQuota(accountId, trigger),
+    enabled,
+    ...autoRefetch(autoQuery, autoQueryIntervalMinutes),
     staleTime:
       autoQueryIntervalMinutes > 0
         ? Math.max(autoQueryIntervalMinutes, 1) * 60 * 1000
@@ -355,7 +348,7 @@ export function useXaiOauthQuotaByAccountId(
     retry: 1,
   });
 
-  return useQuotaKeepLastGood(query, accountId ?? "default", policy);
+  return useQuotaKeepLastGood(query, accountId ?? "default");
 }
 
 /**
@@ -372,13 +365,12 @@ export function useAgyAccountQuota(
     autoQuery = false,
     autoQueryIntervalMinutes = 5,
   } = options;
-  const policy = useQuotaPolicy();
-  const autoAllowed = policy.autoAllowed;
-  const query = useQuery({
+  const query = useQuotaQuery({
     queryKey: ["agy_oauth", "quota", accountId],
-    queryFn: () => subscriptionApi.getAgyAccountQuota(accountId),
-    enabled: autoAllowed && enabled,
-    ...autoRefetch(autoAllowed && autoQuery, autoQueryIntervalMinutes),
+    queryFn: (trigger) =>
+      subscriptionApi.getAgyAccountQuota(accountId, trigger),
+    enabled,
+    ...autoRefetch(autoQuery, autoQueryIntervalMinutes),
     // 缓存里如果是之前作为非当前号拿到的 not_found，成为当前号重新挂载时立刻重查，不等 5 分钟。
     staleTime: (current) =>
       current.state.data?.credentialStatus === "not_found"
@@ -388,7 +380,7 @@ export function useAgyAccountQuota(
     retry: false,
   });
 
-  return useQuotaKeepLastGood(query, accountId, policy);
+  return useQuotaKeepLastGood(query, accountId);
 }
 
 /**
@@ -419,54 +411,33 @@ export function useKimiAccountQuota(
     autoQuery = false,
     autoQueryIntervalMinutes = 5,
   } = options;
-  const policy = useQuotaPolicy();
-  const autoAllowed = policy.autoAllowed;
-  const query = useQuery({
+  const query = useQuotaQuery({
     queryKey: ["kimi_oauth", "quota", accountId],
-    queryFn: () => kimiOAuthApi.quota(accountId),
-    enabled: autoAllowed && enabled,
-    ...autoRefetch(autoAllowed && autoQuery, autoQueryIntervalMinutes),
+    queryFn: (trigger) => kimiOAuthApi.quota(accountId, trigger),
+    enabled,
+    ...autoRefetch(autoQuery, autoQueryIntervalMinutes),
     staleTime: REFETCH_INTERVAL,
     retry: 1,
   });
 
-  return useQuotaKeepLastGood(query, accountId, policy);
-}
-
-let codebuddyForceRefreshEpoch = 0;
-
-/** 授权中心「全部刷新」时调用：让下一次 CodeBuddy 额度重查同样跳过后端 5 分钟缓存。 */
-export function markCodebuddyQuotaForceRefresh() {
-  codebuddyForceRefreshEpoch += 1;
+  return useQuotaKeepLastGood(query, accountId);
 }
 
 /**
  * CodeBuddy 账号的套餐与积分（按授权中心账号 ID，用该账号副本里的令牌只读查询）。
- * 后端 5 分钟内走缓存；`refresh()` 与授权中心「全部刷新」会跳过缓存重查。
+ * 自动发起的查询后端 5 分钟内用上一次的结果；`refresh()` 与授权中心「全部刷新」是用户点的
+ * 刷新，后端每次都重查。
  */
 export function useCodebuddyAccountQuota(accountId: string, lang: string) {
-  const force = useRef(false);
-  const seenForceEpoch = useRef(codebuddyForceRefreshEpoch);
-  const policy = useQuotaPolicy();
-  const query = useQuery({
+  const query = useQuotaQuery({
     queryKey: ["codebuddy_oauth", "quota", accountId, lang],
-    queryFn: () => {
-      const skipCache =
-        force.current || seenForceEpoch.current !== codebuddyForceRefreshEpoch;
-      force.current = false;
-      seenForceEpoch.current = codebuddyForceRefreshEpoch;
-      return authApi.codebuddyAccountQuota(accountId, lang, skipCache);
-    },
-    enabled: policy.autoAllowed,
+    queryFn: (trigger) =>
+      authApi.codebuddyAccountQuota(accountId, lang, trigger),
     staleTime: REFETCH_INTERVAL,
     refetchOnWindowFocus: false,
     retry: 1,
   });
-  const refresh = () => {
-    force.current = true;
-    return query.refetch();
-  };
-  return { ...query, refresh, manualIdle: isManualIdle(policy, query) };
+  return { ...query, refresh: query.refetch };
 }
 
 /**
@@ -482,23 +453,24 @@ export function useClaudeAccountQuota(
     autoQuery = false,
     autoQueryIntervalMinutes = 5,
   } = options;
-  const policy = useQuotaPolicy();
-  const autoAllowed = policy.autoAllowed;
   const queryClient = useQueryClient();
-  const query = useQuery({
+  const query = useQuotaQuery<ClaudeAccountQuota>({
     queryKey: ["claude_official", "quota", accountId],
-    queryFn: async () => {
-      const quota = await subscriptionApi.getClaudeAccountQuota(accountId);
+    queryFn: async (trigger) => {
+      const quota = await subscriptionApi.getClaudeAccountQuota(
+        accountId,
+        trigger,
+      );
       refreshAccountsOnPlanChange(queryClient, accountId, quota.plan);
       return quota;
     },
-    enabled: autoAllowed && enabled,
-    ...autoRefetch(autoAllowed && autoQuery, autoQueryIntervalMinutes),
+    enabled,
+    ...autoRefetch(autoQuery, autoQueryIntervalMinutes),
     staleTime: REFETCH_INTERVAL,
     retry: 1,
   });
 
-  return useQuotaKeepLastGood(query, accountId, policy);
+  return useQuotaKeepLastGood(query, accountId);
 }
 
 /**

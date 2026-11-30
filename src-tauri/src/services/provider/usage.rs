@@ -51,6 +51,7 @@ pub(crate) async fn execute_and_format_usage_result(
             };
 
             Ok(UsageResult {
+                failure_kind: None,
                 success: true,
                 data: Some(usage_list),
                 error: None,
@@ -69,6 +70,13 @@ pub(crate) async fn execute_and_format_usage_result(
                 }
             }
 
+            // 上游 5xx / 429 是瞬时；其余脚本、配置、HTTP 业务错误是确定性的
+            let failure_kind = matches!(
+                &err,
+                AppError::Localized { key, .. } if *key == usage_script::HTTP_UNAVAILABLE_ERROR_KEY
+            )
+            .then_some(crate::services::quota::QuotaFailureKind::Transient);
+
             let lang = settings::get_settings()
                 .language
                 .unwrap_or_else(|| "zh".to_string());
@@ -86,6 +94,7 @@ pub(crate) async fn execute_and_format_usage_result(
             };
 
             Ok(UsageResult {
+                failure_kind,
                 success: false,
                 data: None,
                 error: Some(msg),

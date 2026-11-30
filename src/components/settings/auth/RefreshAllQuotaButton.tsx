@@ -10,14 +10,9 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { ManagedAuthStatus } from "@/lib/api/auth";
 import { DSH_ACCOUNT_STATUS_KEY } from "@/components/providers/DshAccount";
-import {
-  WORKBUDDY_QUOTA_KEY,
-  markWorkBuddyQuotaForceRefresh,
-} from "@/components/providers/workbuddyQuota";
-import {
-  agyAuthStatusQuery,
-  markCodebuddyQuotaForceRefresh,
-} from "@/lib/query/subscription";
+import { WORKBUDDY_QUOTA_KEY } from "@/components/providers/workbuddyQuota";
+import { agyAuthStatusQuery } from "@/lib/query/subscription";
+import { refreshQuotaManually } from "@/lib/query/quotaPolicy";
 
 /** 授权中心各组账号行的额度缓存：`[服务, "quota", 账号]` */
 const QUOTA_SERVICES = new Set([
@@ -86,16 +81,17 @@ export function RefreshAllQuotaButton() {
       size="regular"
       disabled={fetching}
       onClick={() => {
-        markCodebuddyQuotaForceRefresh();
-        markWorkBuddyQuotaForceRefresh();
-        void Promise.all(
-          queryClient
-            .getQueryCache()
-            .findAll({
-              predicate: (query) =>
-                isShownAccountQuotaQuery(query, queryClient),
-            })
-            .map((query) => query.fetch().catch(() => undefined)),
+        // 用户点的刷新：后端不用复用窗口里的结果
+        void refreshQuotaManually(() =>
+          Promise.all(
+            queryClient
+              .getQueryCache()
+              .findAll({
+                predicate: (query) =>
+                  isShownAccountQuotaQuery(query, queryClient),
+              })
+              .map((query) => query.fetch().catch(() => undefined)),
+          ),
         );
       }}
     >

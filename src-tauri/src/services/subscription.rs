@@ -84,11 +84,31 @@ pub struct SubscriptionQuota {
     pub plan_name: Option<String>,
     pub error: Option<String>,
     pub queried_at: Option<i64>,
+    /// 没查到的原因类别，取数处标明时才有（上游 5xx / 429、给的是上次查到的…）；没标明的
+    /// 写仓库时按凭据状态归类（见 `services::quota::classify`）。界面按它决定要不要继续
+    /// 显示上一次成功的结果。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_kind: Option<crate::services::quota::QuotaFailureKind>,
 }
 
 impl SubscriptionQuota {
+    /// 上游回了非 2xx：按状态码标明是瞬时（5xx / 429）还是确定性的失败。
+    pub(crate) fn with_http_status(mut self, status: reqwest::StatusCode) -> Self {
+        self.failure_kind = Some(crate::services::quota::QuotaFailureKind::from_http_status(
+            status.as_u16(),
+        ));
+        self
+    }
+
+    /// 这个号现在查不了：给的是最近一次查到的（或者什么都没有）。
+    pub(crate) fn unavailable(mut self) -> Self {
+        self.failure_kind = Some(crate::services::quota::QuotaFailureKind::Unavailable);
+        self
+    }
+
     pub(crate) fn not_found(tool: &str) -> Self {
         Self {
+            failure_kind: None,
             tool: tool.to_string(),
             credential_status: CredentialStatus::NotFound,
             credential_message: None,
@@ -105,6 +125,7 @@ impl SubscriptionQuota {
 
     pub(crate) fn error(tool: &str, status: CredentialStatus, message: String) -> Self {
         Self {
+            failure_kind: None,
             tool: tool.to_string(),
             credential_status: status,
             credential_message: Some(message.clone()),
@@ -485,7 +506,8 @@ async fn query_claude_quota(access_token: &str) -> Result<SubscriptionQuota, Str
             "claude",
             CredentialStatus::Valid,
             format!("API error (HTTP {status}): {body}"),
-        ));
+        )
+        .with_http_status(status));
     }
 
     // 先 bytes() 再解析：读体失败（超时/连接中断）是瞬时 → Err；拿到完整响应体
@@ -617,6 +639,7 @@ fn parse_claude_quota(body: &serde_json::Value) -> SubscriptionQuota {
     });
 
     SubscriptionQuota {
+        failure_kind: None,
         tool: "claude".to_string(),
         credential_status: CredentialStatus::Valid,
         credential_message: None,
@@ -1107,7 +1130,8 @@ pub(crate) async fn query_codex_usage(
             tool_label,
             CredentialStatus::Valid,
             format!("API error (HTTP {status}): {body}"),
-        ));
+        )
+        .with_http_status(status));
     }
 
     let raw = match resp.bytes().await {
@@ -1155,6 +1179,7 @@ pub(crate) async fn query_codex_usage(
     }
 
     Ok(SubscriptionQuota {
+        failure_kind: None,
         tool: tool_label.to_string(),
         credential_status: CredentialStatus::Valid,
         credential_message: None,
@@ -1499,7 +1524,8 @@ async fn query_gemini_quota(access_token: &str) -> Result<SubscriptionQuota, Str
             "gemini",
             CredentialStatus::Valid,
             format!("loadCodeAssist failed (HTTP {load_status}): {body}"),
-        ));
+        )
+        .with_http_status(load_status));
     }
 
     let load_raw = match load_resp.bytes().await {
@@ -1558,7 +1584,8 @@ async fn query_gemini_quota(access_token: &str) -> Result<SubscriptionQuota, Str
             "gemini",
             CredentialStatus::Valid,
             format!("retrieveUserQuota failed (HTTP {quota_status}): {body}"),
-        ));
+        )
+        .with_http_status(quota_status));
     }
 
     let quota_raw = match quota_resp.bytes().await {
@@ -1621,6 +1648,7 @@ async fn query_gemini_quota(access_token: &str) -> Result<SubscriptionQuota, Str
     tiers.sort_by_key(|t| sort_order(&t.name));
 
     Ok(SubscriptionQuota {
+        failure_kind: None,
         tool: "gemini".to_string(),
         credential_status: CredentialStatus::Valid,
         credential_message: None,
@@ -1804,6 +1832,7 @@ fn account_quota_with_cache(
     match cached {
         Some(cached) if now_ms - cached.fetched_at_ms <= CACHE_MAX_AGE.as_millis() as i64 => {
             SubscriptionQuota {
+                failure_kind: None,
                 queried_at: Some(cached.fetched_at_ms),
                 ..parse_claude_quota(&cached.utilization)
             }

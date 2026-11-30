@@ -890,7 +890,7 @@ mod wbipc {
             ],
         );
 
-        let quota = account_quota(Arc::clone(&manager), "u-1".into(), false)
+        let quota = account_quota(Arc::clone(&manager), "u-1".into())
             .await
             .unwrap();
         assert!(quota.current);
@@ -952,18 +952,12 @@ mod wbipc {
             .unwrap()
             .ends_with(" 00:00:00"));
 
-        // WorkBuddy 退出后：缓存还在，强制刷新说明是因为没在运行
+        // WorkBuddy 退出后：账号表里存的上次结果还在，再查说明是因为没在运行
         fx.running.store(false, Ordering::SeqCst);
         let reloaded = Arc::new(fx.manager());
-        let cached = account_quota(Arc::clone(&reloaded), "u-1".into(), true)
-            .await
-            .unwrap();
+        let cached = account_quota(reloaded, "u-1".into()).await.unwrap();
         assert_eq!(cached.unavailable, Some(QuotaUnavailable::NotRunning));
-        assert_eq!(cached.snapshot, Some(snapshot.clone()));
-        // 不强制时 5 分钟内直接用缓存
-        let within_ttl = account_quota(reloaded, "u-1".into(), false).await.unwrap();
-        assert_eq!(within_ttl.unavailable, None);
-        assert_eq!(within_ttl.snapshot, Some(snapshot));
+        assert_eq!(cached.snapshot, Some(snapshot));
     }
 
     #[tokio::test]
@@ -993,7 +987,7 @@ mod wbipc {
             ],
         );
 
-        let quota = account_quota(manager, "u-1".into(), true).await.unwrap();
+        let quota = account_quota(manager, "u-1".into()).await.unwrap();
         assert_eq!(quota.unavailable, None);
         let snapshot = quota.snapshot.expect("fresh snapshot");
         assert_eq!((snapshot.total, snapshot.used), (20000.0, 483.6));
@@ -1035,7 +1029,7 @@ mod wbipc {
             vec![(quota::SUMMARY_PATH, summary())],
         );
 
-        let quota = account_quota(manager, "u-1".into(), true).await.unwrap();
+        let quota = account_quota(manager, "u-1".into()).await.unwrap();
         assert_eq!(quota.unavailable, Some(QuotaUnavailable::Failed));
         assert!(quota.snapshot.is_none());
         broker.task.await.unwrap();
@@ -1060,7 +1054,7 @@ mod wbipc {
             vec![(quota::SUMMARY_PATH, summary())],
         );
 
-        let quota = account_quota(manager, "u-1".into(), true).await.unwrap();
+        let quota = account_quota(manager, "u-1".into()).await.unwrap();
         assert_eq!(quota.unavailable, None);
         let snapshot = quota.snapshot.expect("totals still fresh");
         assert_eq!(snapshot.remaining, 40.0);
@@ -1079,15 +1073,13 @@ async fn other_accounts_only_get_their_cached_quota() {
     fx.sign_in("u-2", 1);
     manager.import_current().unwrap();
     // 没有发现文件：要是去连了也只会是 not_running，这里应当根本不查
-    let quota = account_quota(Arc::clone(&manager), "u-1".into(), true)
+    let quota = account_quota(Arc::clone(&manager), "u-1".into())
         .await
         .unwrap();
     assert!(!quota.current);
     assert_eq!(quota.unavailable, Some(QuotaUnavailable::NotCurrent));
     assert!(quota.snapshot.is_none());
-    assert!(account_quota(manager, "missing".into(), false)
-        .await
-        .is_err());
+    assert!(account_quota(manager, "missing".into()).await.is_err());
 }
 
 #[tokio::test]
@@ -1096,7 +1088,7 @@ async fn current_account_without_running_workbuddy_reports_not_running() {
     fx.sign_in("u-1", 1);
     let manager = Arc::new(fx.manager());
     manager.import_current().unwrap();
-    let quota = account_quota(manager, "u-1".into(), false).await.unwrap();
+    let quota = account_quota(manager, "u-1".into()).await.unwrap();
     assert!(quota.current);
     assert_eq!(quota.unavailable, Some(QuotaUnavailable::NotRunning));
     assert!(quota.snapshot.is_none());

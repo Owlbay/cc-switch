@@ -440,6 +440,15 @@ pub struct UsageResult {
     pub data: Option<Vec<UsageData>>, // 支持返回多个套餐
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// 没查到的原因类别，取数处标明时才有（上游 5xx / 429、API Key 无效…）；没标明的失败
+    /// 按确定性失败算（见 `services::quota::classify`）。界面按它决定要不要继续显示上一次
+    /// 成功的结果。
+    #[serde(
+        rename = "failureKind",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub failure_kind: Option<crate::services::quota::QuotaFailureKind>,
 }
 
 /// 认证绑定来源

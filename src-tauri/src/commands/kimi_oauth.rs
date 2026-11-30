@@ -2,6 +2,7 @@ use crate::app_config::AppType;
 use crate::services::kimi_oauth::{
     KimiLoginPoll, KimiLoginStart, KimiOAuthManager, KimiOAuthStatus, KimiRegion,
 };
+use crate::services::quota::{self, QuotaAccountService, QuotaSourceKey, QuotaTrigger};
 use crate::services::subscription::SubscriptionQuota;
 use crate::store::AppState;
 use tauri::State;
@@ -58,10 +59,16 @@ pub async fn kimi_oauth_remove(
 
 #[tauri::command(rename_all = "camelCase")]
 pub async fn kimi_oauth_quota(
+    app: tauri::AppHandle,
     account_id: String,
-    state: State<'_, KimiOAuthManager>,
+    trigger: Option<QuotaTrigger>,
 ) -> Result<SubscriptionQuota, String> {
-    state.quota(&account_id).await
+    let key = QuotaSourceKey::account(QuotaAccountService::Kimi, account_id);
+    let refreshed = quota::refresh_interactive(&app, key, trigger).await?;
+    Ok(refreshed
+        .raw
+        .into_subscription()
+        .unwrap_or_else(|| SubscriptionQuota::not_found("kimi_oauth")))
 }
 
 /// The account's current official model catalog, for editing its card.

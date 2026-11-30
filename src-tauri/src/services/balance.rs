@@ -10,7 +10,7 @@
 //! - `Ok(success:false)` = 确定性失败（空 key/未知供应商/鉴权/非 2xx/响应体非法 JSON），
 //!   立即透出错误文案。判定按 reqwest 错误种类在折叠点完成，不依赖错误文案匹配。
 
-use super::usage_http::{parse_f64, send_for_json, JsonReply};
+use super::usage_http::{parse_f64, send_for_json, JsonReply, ReplyFailure};
 use crate::codex_config::codex_url_host_matches_any;
 use crate::provider::{UsageData, UsageResult};
 use std::time::Duration;
@@ -63,16 +63,19 @@ pub(crate) fn detect_provider_id(base_url: &str) -> Option<&'static str> {
     })
 }
 
-fn make_error(msg: String) -> UsageResult {
+fn make_error(failure: impl Into<ReplyFailure>) -> UsageResult {
+    let failure = failure.into();
     UsageResult {
+        failure_kind: failure.kind(),
         success: false,
         data: None,
-        error: Some(msg),
+        error: Some(failure.message),
     }
 }
 
 fn make_auth_error(status: reqwest::StatusCode) -> UsageResult {
     UsageResult {
+        failure_kind: None,
         success: false,
         data: Some(vec![UsageData {
             plan_name: None,
@@ -142,6 +145,7 @@ fn parse_deepseek_balance(body: &serde_json::Value) -> UsageResult {
     }
 
     UsageResult {
+        failure_kind: None,
         success: true,
         data: if data.is_empty() { None } else { Some(data) },
         error: None,
@@ -169,6 +173,7 @@ async fn query_stepfun(api_key: &str) -> Result<UsageResult, String> {
     let balance = parse_f64_field(&body, "balance").unwrap_or(0.0);
 
     Ok(UsageResult {
+        failure_kind: None,
         success: true,
         data: Some(vec![UsageData {
             plan_name: Some("StepFun".to_string()),
@@ -224,6 +229,7 @@ async fn query_siliconflow(api_key: &str, is_cn: bool) -> Result<UsageResult, St
     };
 
     Ok(UsageResult {
+        failure_kind: None,
         success: true,
         data: Some(vec![UsageData {
             plan_name: Some(plan_name.to_string()),
@@ -275,6 +281,7 @@ fn parse_openrouter_balance(body: &serde_json::Value) -> UsageResult {
     }
 
     UsageResult {
+        failure_kind: None,
         success: true,
         data: Some(vec![UsageData {
             plan_name: Some("OpenRouter".to_string()),
@@ -325,6 +332,7 @@ fn parse_novita_balance(body: &serde_json::Value) -> UsageResult {
     };
 
     UsageResult {
+        failure_kind: None,
         success: true,
         data: Some(vec![UsageData {
             plan_name: Some("Novita AI".to_string()),
@@ -400,6 +408,7 @@ fn parse_zhipu_balance(body: &serde_json::Value, is_cn: bool) -> UsageResult {
     };
 
     UsageResult {
+        failure_kind: None,
         success: true,
         data: Some(vec![UsageData {
             plan_name: Some(if is_cn { "Zhipu GLM" } else { "Z.ai" }.to_string()),
@@ -470,6 +479,7 @@ fn parse_mimo_balance(body: &serde_json::Value) -> UsageResult {
         return make_error("Unexpected balance response shape".to_string());
     }
     UsageResult {
+        failure_kind: None,
         success: true,
         data: Some(data),
         error: None,
@@ -490,6 +500,7 @@ fn parse_f64_field(obj: &serde_json::Value, field: &str) -> Option<f64> {
 pub async fn get_balance(base_url: &str, api_key: &str) -> Result<UsageResult, String> {
     if api_key.trim().is_empty() {
         return Ok(UsageResult {
+            failure_kind: None,
             success: false,
             data: None,
             error: Some("API key is empty".to_string()),
@@ -500,6 +511,7 @@ pub async fn get_balance(base_url: &str, api_key: &str) -> Result<UsageResult, S
         Some(p) => p,
         None => {
             return Ok(UsageResult {
+                failure_kind: None,
                 success: false,
                 data: None,
                 error: Some("Unknown balance provider".to_string()),

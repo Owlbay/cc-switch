@@ -203,7 +203,7 @@ describe("AgyAccountQuota", () => {
 
     fireEvent.click(refreshButton);
     expect(await screen.findByText("剩余 90%")).toBeInTheDocument();
-    expect(mocks.getAgyAccountQuota).toHaveBeenCalledWith("a");
+    expect(mocks.getAgyAccountQuota).toHaveBeenCalledWith("a", "manual");
   });
 
   it("recovers to manual-idle instead of hiding the column when a newly current account had cached not_found", async () => {
@@ -321,7 +321,7 @@ describe("AgyAccountQuota", () => {
     await waitFor(() =>
       expect(mocks.getAgyAccountQuota).toHaveBeenCalledTimes(1),
     );
-    expect(mocks.getAgyAccountQuota).toHaveBeenCalledWith("b");
+    expect(mocks.getAgyAccountQuota).toHaveBeenCalledWith("b", "auto");
     expect(screen.getByText("refetching-b")).toBeInTheDocument();
     expect(screen.getByText("c:empty")).toBeInTheDocument();
 
@@ -432,7 +432,7 @@ describe("AgyAccountQuota", () => {
 
     expect(await screen.findByText("剩余 90%")).toBeInTheDocument();
     expect(mocks.getAgyAccountQuota).toHaveBeenCalledTimes(1);
-    expect(mocks.getAgyAccountQuota).toHaveBeenCalledWith("a");
+    expect(mocks.getAgyAccountQuota).toHaveBeenCalledWith("a", "auto");
 
     mocks.getAgyAccountQuota.mockClear();
 
@@ -442,7 +442,7 @@ describe("AgyAccountQuota", () => {
 
     expect(await screen.findByText("剩余 60%")).toBeInTheDocument();
     expect(mocks.getAgyAccountQuota).toHaveBeenCalledTimes(1);
-    expect(mocks.getAgyAccountQuota).toHaveBeenCalledWith("b");
+    expect(mocks.getAgyAccountQuota).toHaveBeenCalledWith("b", "auto");
   });
 
   it("renders expired non-current snapshots truthfully without rewriting percentages or showing past countdowns", async () => {
@@ -635,7 +635,7 @@ describe("AgyAccountQuota", () => {
 
     expect(await screen.findByText("剩余 60%")).toBeInTheDocument();
     expect(mocks.getAgyAccountQuota).toHaveBeenCalledTimes(1);
-    expect(mocks.getAgyAccountQuota).toHaveBeenCalledWith("a");
+    expect(mocks.getAgyAccountQuota).toHaveBeenCalledWith("a", "manual");
   });
 
   it("also skips directly observed non-current agy_oauth quota queries during Refresh all", async () => {
@@ -677,6 +677,6 @@ describe("AgyAccountQuota", () => {
 
     expect(await screen.findByText("a-loaded/b-idle")).toBeInTheDocument();
     expect(mocks.getAgyAccountQuota).toHaveBeenCalledTimes(1);
-    expect(mocks.getAgyAccountQuota).toHaveBeenCalledWith("a");
+    expect(mocks.getAgyAccountQuota).toHaveBeenCalledWith("a", "manual");
   });
 });

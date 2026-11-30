@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { CredentialStatus } from "@/types/subscription";
+import type { CredentialStatus, QuotaFailureKind } from "@/types/subscription";
+import type { QuotaTrigger } from "@/lib/query/quotaPolicy";
 
 export type ManagedAuthProvider =
   | "github_copilot"
@@ -259,15 +260,16 @@ export interface WorkBuddyQuota {
 
 /**
  * WorkBuddy 账号的套餐与积分。只有 WorkBuddy 正在运行、且就是它当前登着的号时才经它的本地接口
- * 只读查询（5 分钟内走缓存，`force` 跳过）；其余情况给上次缓存的结果和原因。
+ * 只读查询；其余情况给上次查到的结果和原因。`trigger` 为 `manual`（用户点的刷新）时后端
+ * 每次都重查，`auto` 时短时间内用上一次的结果。
  */
 export async function workbuddyAccountQuota(
   accountId: string,
-  force = false,
+  trigger: QuotaTrigger,
 ): Promise<WorkBuddyQuota> {
   return invoke<WorkBuddyQuota>("workbuddy_account_quota", {
     accountId,
-    force,
+    trigger,
   });
 }
 /** CodeBuddy 凭据文件现在的状态（授权中心顶部的「收录当前账号」提示用）。 */
@@ -310,18 +312,20 @@ export interface CodebuddyQuota {
   expiries: WorkBuddyCreditExpiry[] | null;
   error: string | null;
   queriedAt: number | null;
+  /** 没查到的原因类别，由后端取数处给出；成功时缺省 */
+  failureKind?: QuotaFailureKind | null;
 }
 
-/** 5 分钟内重复查询走后端缓存；`force` 跳过缓存（手动刷新）。 */
+/** `trigger` 为 `manual`（用户点的刷新）时后端每次都重查，`auto` 时短时间内用上一次的结果。 */
 export async function codebuddyAccountQuota(
   accountId: string,
   lang: string,
-  force = false,
+  trigger: QuotaTrigger,
 ): Promise<CodebuddyQuota> {
   return invoke<CodebuddyQuota>("codebuddy_account_quota", {
     accountId,
     lang,
-    force,
+    trigger,
   });
 }
 

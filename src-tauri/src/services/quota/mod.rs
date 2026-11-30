@@ -1,7 +1,11 @@
 //! 额度快照仓库：按来源键存放各家额度查询的最近一次结果（进程内、写穿式）。
 //!
-//! 各额度查询命令拿到结果时写入；系统托盘构建菜单时读取。不持久化，进程重启即空，
-//! 由下一次自动查询或托盘悬停触发的刷新重新填充。
+//! 各额度查询命令、托盘悬停、托盘面板都经统一刷新入口（[`refresh`]）取数，结果由它写入；
+//! 系统托盘构建菜单时读取。不持久化，进程重启即空，由下一次自动查询或托盘悬停触发的刷新
+//! 重新填充。
+//!
+//! 什么时候真的去查（「只手动查询额度」、复用窗口、强制刷新）只在刷新入口决定，仓库也只有
+//! 它写：`tests::quota_is_written_only_through_refresh` 守着这条边界。
 //!
 //! 额度快照只放在这里：`tests::quota_snapshots_stay_in_quota_store` 会在别的文件自己
 //! 攒一份额度缓存时让构建失败。
@@ -9,17 +13,23 @@
 //! “这张卡的额度属于谁”也只在这里解析（[`resolve`]）：托盘、脚本查询的写仓库处、供应商卡片
 //! 用的是同一份结果，`tests::quota_source_is_resolved_only_here` 守着这条边界。
 
+mod failure;
 mod key;
+mod refresh;
 mod source;
 mod store;
 
 pub use key::{QuotaAccountService, QuotaSourceKey};
+pub use refresh::{
+    read, refresh, refresh_interactive, tray_max_age, QuotaRequest, QuotaTrigger,
+    TRAY_HOVER_MAX_AGE,
+};
 pub use source::{resolve, QuotaDisplay, QuotaRuntime, QuotaSource};
 // 条目、形状、失败类别是给来源解析、失败分类、统一刷新入口用的，托盘目前只经闭包借用
 #[allow(unused_imports)]
-pub use store::{
-    QuotaEntry, QuotaEntrySummary, QuotaFailureKind, QuotaRaw, QuotaShape, QuotaStore,
-};
+pub use failure::{classify, QuotaFailureKind, KEEP_LAST_GOOD_MS};
+#[allow(unused_imports)]
+pub use store::{QuotaEntry, QuotaEntrySummary, QuotaRaw, QuotaShape, QuotaStore};
 
 #[cfg(test)]
 mod tests {
@@ -190,6 +200,96 @@ mod tests {
              Ask services::quota::resolve(app, provider, &QuotaRuntime) which key a card's \
              quota lives under (and QuotaSourceKey::is_official_account for the manual-only \
              policy); do not re-derive it from usage_script, templates or account bindings.",
+            violations.join("\n  ")
+        );
+    }
+
+    /// 写仓库的调用：只有刷新入口可以有。
+    const STORE_WRITES: &[&str] = &[".put(", ".put_error(", ".put_at(", ".put_error_at("];
+    /// 仓库在别处的名字：`AppState.quota_store`。
+    const STORE_FIELD: &str = "quota_store";
+    const REFRESH_ENTRY: &str = "refresh.rs";
+    const STORE_FILE: &str = "store.rs";
+
+    /// 去掉空白后找“对额度仓库的写入”：`quota_store` 后面直接跟着写入方法（链式调用常被
+    /// rustfmt 折成几行）。
+    fn store_write(source: &str) -> Option<String> {
+        let compact: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+        STORE_WRITES
+            .iter()
+            .map(|write| format!("{STORE_FIELD}{write}"))
+            .find(|pattern| compact.contains(pattern.as_str()))
+    }
+
+    #[test]
+    fn store_write_patterns_catch_a_direct_put() {
+        let caught = [
+            "app_state.quota_store.put(key, quota.clone());",
+            "state\n    .quota_store\n    .put(\n        key,\n        raw,\n    );",
+            "state.quota_store.put_error(key, &message);",
+        ];
+        for source in caught {
+            assert!(store_write(source).is_some(), "{source}");
+        }
+        let allowed = [
+            "quota::refresh(app, key, max_age, QuotaTrigger::Auto).await",
+            "quota::read(&app_state.quota_store, &key)",
+            "app_state.quota_store.invalidate_all();",
+            "state.quota_store.snapshot()",
+        ];
+        for source in allowed {
+            assert_eq!(store_write(source), None, "{source}");
+        }
+    }
+
+    /// 写入只经统一刷新入口：别的文件不直接写额度仓库（`put` 本来也只在本模块内可见，
+    /// 这里再按源码守一道，连同模块内部——只有 `refresh.rs` 调写入方法）。
+    #[test]
+    fn quota_is_written_only_through_refresh() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let owner_dir = src.join(OWNER_DIR);
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        files.sort();
+
+        let mut violations = Vec::new();
+        for path in files {
+            if path.file_name().is_some_and(|n| n == "tests.rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("read source");
+            let production = production_part(&source);
+            let relative = path
+                .strip_prefix(&src)
+                .unwrap_or(&path)
+                .display()
+                .to_string();
+            if !path.starts_with(&owner_dir) {
+                if let Some(pattern) = store_write(production) {
+                    violations.push(format!("src/{relative}: `{pattern}`"));
+                }
+                continue;
+            }
+            // 模块内部：仓库本体定义写入方法，刷新入口调用它们，其余文件都不写
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            if name == REFRESH_ENTRY || name == STORE_FILE {
+                continue;
+            }
+            if let Some(write) = STORE_WRITES.iter().find(|w| production.contains(**w)) {
+                violations.push(format!("src/{relative}: `{write}`"));
+            }
+        }
+
+        assert!(
+            violations.is_empty(),
+            "quota store written outside the refresh entry:\n  {}\n\
+             Fetch through services::quota::refresh(app, key, max_age, trigger) (or \
+             refresh_interactive for a command); it applies the manual-only policy and the \
+             reuse window, writes the store, emits usage-cache-updated and refreshes the tray. \
+             Do not put results into AppState.quota_store yourself.",
             violations.join("\n  ")
         );
     }

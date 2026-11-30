@@ -634,12 +634,18 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
             ) ?? null)
           : null;
         const quota = isBoundCodexOfficial
-          ? await subscriptionApi.getCodexOauthQuota(accountId)
+          ? await subscriptionApi.getCodexOauthQuota(accountId, "manual")
           : claudeBoundAccountId
-            ? await subscriptionApi.getClaudeAccountQuota(claudeBoundAccountId)
+            ? await subscriptionApi.getClaudeAccountQuota(
+                claudeBoundAccountId,
+                "manual",
+              )
             : grokBoundAccountId
-              ? await subscriptionApi.getXaiOauthQuota(grokBoundAccountId)
-              : await subscriptionApi.getQuota(appId);
+              ? await subscriptionApi.getXaiOauthQuota(
+                  grokBoundAccountId,
+                  "manual",
+                )
+              : await subscriptionApi.getQuota(appId, "manual");
         if (quota.success && quota.tiers.length > 0) {
           const summary = quota.tiers
             .map((tier) => `${tier.name}: ${Math.round(tier.utilization)}%`)

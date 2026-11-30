@@ -1,4 +1,20 @@
+import {
+  useQuery,
+  type QueryKey,
+  type UseQueryOptions,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import { useSettingsQuery } from "./queries";
+
+/**
+ * 官方账号额度的刷新策略在前端只有这一个入口：
+ * - 额度 hook 都经 {@link useQuotaQuery} 发请求，它按「只手动查询额度」决定要不要自己发；
+ * - 每次请求带上是谁发起的（{@link QuotaTrigger}），多久之内不重查、要不要绕过缓存由后端的
+ *   统一刷新入口决定，前端不放复用窗口。
+ */
+
+/** 一次额度查询是谁发起的（同后端 `QuotaTrigger`）。 */
+export type QuotaTrigger = "auto" | "manual";
 
 export interface QuotaPolicy {
   /**
@@ -20,13 +36,71 @@ export function useQuotaPolicy(): QuotaPolicy {
   return { autoAllowed: !isPending && !manualOnly, manualOnly };
 }
 
+/** 正在进行的手动刷新（↻、「全部刷新」）：这期间发起的额度查询都算用户点的。 */
+let manualRefreshes = 0;
+
 /**
- * 只手动查询、还没查过：界面放一句「点刷新查询额度」（首次手动加载期间也保留这行，
- * 让刷新图标继续转圈），不然这一格什么都没有
+ * 用户点的刷新：`run` 里触发的额度查询带 `manual`，后端不用复用窗口里的结果、也不受
+ * 「只手动查询额度」限制。直接对 query 调 `fetch()` / `refetch()` 的地方（「全部刷新」）
+ * 用它包起来；{@link useQuotaQuery} 返回的 `refetch` 已经包好了。
  */
-export function isManualIdle(
-  policy: QuotaPolicy,
-  query: { data: unknown },
-): boolean {
-  return policy.manualOnly && query.data === undefined;
+export async function refreshQuotaManually<T>(
+  run: () => Promise<T>,
+): Promise<T> {
+  manualRefreshes += 1;
+  try {
+    return await run();
+  } finally {
+    manualRefreshes -= 1;
+  }
+}
+
+function currentTrigger(): QuotaTrigger {
+  return manualRefreshes > 0 ? "manual" : "auto";
+}
+
+export type QuotaQueryOptions<TData> = Omit<
+  UseQueryOptions<TData, Error, TData, QueryKey>,
+  "queryFn"
+> & {
+  /** 发请求；`trigger` 原样交给后端的额度命令 */
+  queryFn: (trigger: QuotaTrigger) => Promise<TData>;
+};
+
+export type QuotaQueryResult<TData> = UseQueryResult<TData, Error> & {
+  /**
+   * 只手动查询、还没查过：界面放一句「点刷新查询额度」（首次手动加载期间也保留这行，
+   * 让刷新图标继续转圈），不然这一格什么都没有
+   */
+  manualIdle: boolean;
+};
+
+/**
+ * 官方账号额度的查询。开了「只手动查询额度」（或设置还没读到）时不自己发请求、不轮询、
+ * 聚焦时也不重取，缓存里已有的结果照常显示；`refetch()` 是用户点的刷新，照常可用。
+ */
+export function useQuotaQuery<TData>(
+  options: QuotaQueryOptions<TData>,
+): QuotaQueryResult<TData> {
+  const policy = useQuotaPolicy();
+  const { queryFn, enabled, ...rest } = options;
+  const query = useQuery<TData, Error, TData, QueryKey>({
+    ...rest,
+    queryFn: () => queryFn(currentTrigger()),
+    enabled: policy.autoAllowed ? enabled : false,
+    ...(policy.autoAllowed
+      ? {}
+      : {
+          refetchInterval: false,
+          refetchIntervalInBackground: false,
+          refetchOnWindowFocus: false,
+        }),
+  });
+  const refetch: typeof query.refetch = (refetchOptions) =>
+    refreshQuotaManually(() => query.refetch(refetchOptions));
+  return {
+    ...query,
+    refetch,
+    manualIdle: policy.manualOnly && query.data === undefined,
+  };
 }

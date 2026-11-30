@@ -1,7 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { QuotaTrigger } from "@/lib/query/quotaPolicy";
 import type {
   ClaudeAccountPlan,
   ClaudeAccountQuota,
+  QuotaFailureKind,
   SubscriptionQuota,
 } from "@/types/subscription";
 
@@ -54,17 +56,9 @@ export interface ProviderQuotaSource {
 /** 一个应用下 `providerId → 额度来源`；null 表示这张卡不查额度。 */
 export type ProviderQuotaSources = Record<string, ProviderQuotaSource | null>;
 
-export type QuotaFailureKind =
-  | "loginExpired"
-  | "tokenRefreshPending"
-  | "noCredentials"
-  | "configError"
-  | "transient"
-  | "unavailable";
-
 export interface QuotaEntrySummary {
   key: QuotaSourceKey;
-  shape: "subscription" | "script";
+  shape: "subscription" | "script" | "codebuddy" | "workbuddy";
   success: boolean;
   /** 毫秒时间戳；这个键还没成功过为 null */
   lastSuccessAt: number | null;
@@ -73,21 +67,37 @@ export interface QuotaEntrySummary {
 }
 
 export const subscriptionApi = {
-  getQuota: (tool: string): Promise<SubscriptionQuota> =>
-    invoke("get_subscription_quota", { tool }),
-  getCodexOauthQuota: (accountId: string | null): Promise<SubscriptionQuota> =>
-    invoke("get_codex_oauth_quota", { accountId }),
-  getXaiOauthQuota: (accountId: string | null): Promise<SubscriptionQuota> =>
-    invoke("get_xai_oauth_quota", { accountId }),
+  /**
+   * 各额度命令的 `trigger`：`auto` 是界面自己发起的（挂载、定时、聚焦），`manual` 是用户点的
+   * 刷新。后端的统一刷新入口据此决定要不要真的去查（「只手动查询额度」、复用窗口）。
+   */
+  getQuota: (tool: string, trigger: QuotaTrigger): Promise<SubscriptionQuota> =>
+    invoke("get_subscription_quota", { tool, trigger }),
+  getCodexOauthQuota: (
+    accountId: string | null,
+    trigger: QuotaTrigger,
+  ): Promise<SubscriptionQuota> =>
+    invoke("get_codex_oauth_quota", { accountId, trigger }),
+  getXaiOauthQuota: (
+    accountId: string | null,
+    trigger: QuotaTrigger,
+  ): Promise<SubscriptionQuota> =>
+    invoke("get_xai_oauth_quota", { accountId, trigger }),
   /** 绑了账号的 Claude 官方卡：按那个账号自己的登录查，带上它的套餐 */
-  getClaudeAccountQuota: (accountId: string): Promise<ClaudeAccountQuota> =>
-    invoke("get_claude_account_quota", { accountId }),
+  getClaudeAccountQuota: (
+    accountId: string,
+    trigger: QuotaTrigger,
+  ): Promise<ClaudeAccountQuota> =>
+    invoke("get_claude_account_quota", { accountId, trigger }),
   /** Claude Code 默认登录的套餐（没绑账号的官方卡显示） */
   getClaudeDefaultPlan: (): Promise<ClaudeAccountPlan | null> =>
     invoke("get_claude_default_plan"),
-  getAgyAccountQuota: (accountId: string): Promise<SubscriptionQuota> =>
-    invoke("agy_account_quota", { accountId }),
-  /** 只读本地保存的 Antigravity 额度快照，不读钥匙串、不启动 `agy`。 */
+  getAgyAccountQuota: (
+    accountId: string,
+    trigger: QuotaTrigger,
+  ): Promise<SubscriptionQuota> =>
+    invoke("agy_account_quota", { accountId, trigger }),
+  /** 只读这个 Antigravity 账号最近一次查到的额度，不读钥匙串、不启动 `agy`。 */
   getAgyAccountLastQuota: (
     accountId: string,
   ): Promise<SubscriptionQuota | null> =>

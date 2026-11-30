@@ -146,15 +146,17 @@ describe("WorkBuddyAccountSection", () => {
     );
     // 没查到过的非当前账号不显示额度
     expect(screen.getAllByRole("meter")).toHaveLength(1);
-    expect(mocks.quota).toHaveBeenCalledWith("u-1", false);
-    expect(mocks.quota).toHaveBeenCalledWith("u-2", false);
+    expect(mocks.quota).toHaveBeenCalledWith("u-1", "auto");
+    expect(mocks.quota).toHaveBeenCalledWith("u-2", "auto");
 
     // ↻ 跳过缓存；WorkBuddy 没在运行、只拿回上次结果时说明原因，不然看着像点了没反应
     expect(mocks.toastInfo).not.toHaveBeenCalled();
     await userEvent.click(
       screen.getByRole("button", { name: "刷新 u-1 的额度" }),
     );
-    await waitFor(() => expect(mocks.quota).toHaveBeenCalledWith("u-1", true));
+    await waitFor(() =>
+      expect(mocks.quota).toHaveBeenCalledWith("u-1", "manual"),
+    );
     await waitFor(() =>
       expect(mocks.toastInfo).toHaveBeenCalledWith(
         "workbuddy.quota.staleNotRunning",

@@ -7,7 +7,7 @@ use super::subscription::{
     CredentialStatus, QuotaTier, SubscriptionQuota, TIER_CREDITS, TIER_FIVE_HOUR,
     TIER_KIMI_MONTHLY_CODE, TIER_KIMI_MONTHLY_TOTAL, TIER_MONTHLY, TIER_WEEKLY_LIMIT,
 };
-use super::usage_http::{parse_f64, send_for_json, JsonReply};
+use super::usage_http::{parse_f64, send_for_json, JsonReply, ReplyFailure};
 use crate::codex_config::codex_url_host_matches_any;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -136,8 +136,10 @@ fn extract_reset_time(value: &serde_json::Value) -> Option<String> {
     None
 }
 
-fn make_error(msg: String) -> SubscriptionQuota {
+fn make_error(failure: impl Into<ReplyFailure>) -> SubscriptionQuota {
+    let failure = failure.into();
     SubscriptionQuota {
+        failure_kind: failure.kind(),
         tool: "coding_plan".to_string(),
         credential_status: CredentialStatus::Valid,
         credential_message: None,
@@ -147,7 +149,7 @@ fn make_error(msg: String) -> SubscriptionQuota {
         reset_credits: None,
         credits_balance: None,
         plan_name: None,
-        error: Some(msg),
+        error: Some(failure.message),
         queried_at: Some(now_millis()),
     }
 }
@@ -159,6 +161,7 @@ fn auth_error(status: reqwest::StatusCode) -> SubscriptionQuota {
 
 fn expired_key_error(error: String) -> SubscriptionQuota {
     SubscriptionQuota {
+        failure_kind: None,
         tool: "coding_plan".to_string(),
         credential_status: CredentialStatus::Expired,
         credential_message: Some("Invalid API key".to_string()),
@@ -313,6 +316,7 @@ pub(crate) async fn query_kimi_at(
     }
 
     Ok(SubscriptionQuota {
+        failure_kind: None,
         tool: "coding_plan".to_string(),
         credential_status: CredentialStatus::Valid,
         credential_message: None,
@@ -533,6 +537,7 @@ fn zhipu_quota_from_body(body: &serde_json::Value) -> SubscriptionQuota {
         .map(|s| s.to_string());
 
     SubscriptionQuota {
+        failure_kind: None,
         tool: "coding_plan".to_string(),
         credential_status: CredentialStatus::Valid,
         credential_message: level,
@@ -591,6 +596,7 @@ async fn query_minimax(api_key: &str, is_cn: bool) -> Result<SubscriptionQuota, 
     let tiers = parse_minimax_tiers(&body);
 
     Ok(SubscriptionQuota {
+        failure_kind: None,
         tool: "coding_plan".to_string(),
         credential_status: CredentialStatus::Valid,
         credential_message: None,
@@ -696,6 +702,7 @@ async fn query_zenmux(base_url: &str, api_key: &str) -> Result<SubscriptionQuota
     };
 
     Ok(SubscriptionQuota {
+        failure_kind: None,
         tool: "coding_plan".to_string(),
         credential_status: CredentialStatus::Valid,
         credential_message: if plan_info.is_empty() {
@@ -862,6 +869,7 @@ async fn query_opencode_go(api_key: &str) -> Result<SubscriptionQuota, String> {
     }
 
     Ok(SubscriptionQuota {
+        failure_kind: None,
         tool: "coding_plan".to_string(),
         credential_status: CredentialStatus::Valid,
         credential_message: None,
@@ -959,6 +967,7 @@ async fn query_ollama_cloud(api_key: &str) -> Result<SubscriptionQuota, String> 
     }
 
     Ok(SubscriptionQuota {
+        failure_kind: None,
         tool: "coding_plan".to_string(),
         credential_status: CredentialStatus::Valid,
         credential_message: None,
@@ -1053,6 +1062,7 @@ async fn query_mimo_token_plan(api_key: &str) -> Result<SubscriptionQuota, Strin
     }
 
     Ok(SubscriptionQuota {
+        failure_kind: None,
         tool: "coding_plan".to_string(),
         credential_status: CredentialStatus::Valid,
         credential_message: None,
@@ -1076,7 +1086,7 @@ const COMMAND_CODE_API_BASE: &str = "https://api.commandcode.ai";
 enum CommandCodeFetch {
     Body(serde_json::Value),
     AuthExpired,
-    Error(String),
+    Error(ReplyFailure),
 }
 
 fn command_code_url(base_url: &str, path: &str, params: &[(&str, &str)]) -> Result<String, String> {
@@ -1120,16 +1130,17 @@ async fn fetch_command_code_json(
         .map_err(|e| format!("Failed to read response: {e}"))?;
     if !status.is_success() {
         let body = String::from_utf8_lossy(&raw);
-        return Ok(CommandCodeFetch::Error(format!(
-            "API error (HTTP {status}): {body}"
-        )));
+        return Ok(CommandCodeFetch::Error(ReplyFailure {
+            message: format!("API error (HTTP {status}): {body}"),
+            status: Some(status),
+        }));
     }
 
     match serde_json::from_slice(&raw) {
         Ok(body) => Ok(CommandCodeFetch::Body(body)),
-        Err(e) => Ok(CommandCodeFetch::Error(format!(
-            "Failed to parse response: {e}"
-        ))),
+        Err(e) => Ok(CommandCodeFetch::Error(
+            format!("Failed to parse response: {e}").into(),
+        )),
     }
 }
 
@@ -1232,6 +1243,7 @@ fn parse_command_code_quota(
     });
 
     SubscriptionQuota {
+        failure_kind: None,
         tool: "coding_plan".to_string(),
         credential_status: CredentialStatus::Valid,
         credential_message: plan_id,
@@ -1367,7 +1379,7 @@ enum VolcCall {
     /// 共用凭据，命中即停。
     Auth(String),
     /// 非鉴权 HTTP 错误 / 响应体非法 JSON——记录后可继续尝试另一个 plan。
-    Soft(String),
+    Soft(ReplyFailure),
     /// 瞬时传输失败（网络/超时/读体中断）——同 host 的另一个 plan 大概率同样
     /// 失败，调用方应立即以 `Err` 传播（前端 reject → retry + 保留上次成功值）。
     Transient(String),
@@ -1583,10 +1595,16 @@ async fn volcengine_openapi_call(
                         "Authentication failed (HTTP {status}, {code}): {msg}. {VOLCENGINE_AKSK_HINT}"
                     ));
                 }
-                return VolcCall::Soft(format!("API error (HTTP {status}, {code}): {msg}"));
+                return VolcCall::Soft(ReplyFailure {
+                    message: format!("API error (HTTP {status}, {code}): {msg}"),
+                    status: Some(status),
+                });
             }
         }
-        return VolcCall::Soft(format!("API error (HTTP {status}): {raw}"));
+        return VolcCall::Soft(ReplyFailure {
+            message: format!("API error (HTTP {status}): {raw}"),
+            status: Some(status),
+        });
     }
 
     // 同 Bearer 路径：先 bytes() 再解析——读体失败是瞬时（Transient），解析失败
@@ -1597,7 +1615,7 @@ async fn volcengine_openapi_call(
     };
     let body: serde_json::Value = match serde_json::from_slice(&raw) {
         Ok(v) => v,
-        Err(e) => return VolcCall::Soft(format!("Failed to parse response: {e}")),
+        Err(e) => return VolcCall::Soft(format!("Failed to parse response: {e}").into()),
     };
 
     // 火山 OpenAPI 业务错误常以 200 + ResponseMetadata.Error 返回。
@@ -1607,7 +1625,7 @@ async fn volcengine_openapi_call(
                 "Authentication failed ({code}): {msg}. {VOLCENGINE_AKSK_HINT}"
             ));
         }
-        return VolcCall::Soft(format!("API error ({code}): {msg}"));
+        return VolcCall::Soft(format!("API error ({code}): {msg}").into());
     }
 
     VolcCall::Body(body)
@@ -1709,6 +1727,7 @@ fn parse_coding_plan_tiers(result: &serde_json::Value) -> Vec<QuotaTier> {
 
 fn volcengine_success(tiers: Vec<QuotaTier>, plan: Option<String>) -> SubscriptionQuota {
     SubscriptionQuota {
+        failure_kind: None,
         tool: "coding_plan".to_string(),
         credential_status: CredentialStatus::Valid,
         credential_message: plan,
@@ -1730,6 +1749,8 @@ async fn query_volcengine(
 ) -> Result<SubscriptionQuota, String> {
     let region = volcengine_region(base_url);
     let mut soft_errors: Vec<String> = Vec::new();
+    // 两个接口里先失败的那个回的状态码：决定这次失败算不算瞬时
+    let mut soft_status: Option<reqwest::StatusCode> = None;
     // 2xx + 无 Error 信封但解析不出额度时，截断原始响应用于诊断（区分"真没订阅"
     // 与"字段名/包裹层猜错"）。签名若不通会走 Auth/Soft 分支，到不了这里。
     let mut empty_responses: Vec<String> = Vec::new();
@@ -1742,7 +1763,10 @@ async fn query_volcengine(
     match volcengine_openapi_call(&region, access_key_id, secret_access_key, "GetAFPUsage").await {
         VolcCall::Auth(detail) => return Ok(expired_key_error(detail)),
         VolcCall::Transient(detail) => return Err(format!("GetAFPUsage: {detail}")),
-        VolcCall::Soft(detail) => soft_errors.push(format!("GetAFPUsage: {detail}")),
+        VolcCall::Soft(failure) => {
+            soft_status = soft_status.or(failure.status);
+            soft_errors.push(format!("GetAFPUsage: {}", failure.message));
+        }
         VolcCall::Body(body) => {
             let result = body.get("Result").unwrap_or(&body);
             let tiers = parse_afp_tiers(result);
@@ -1770,7 +1794,10 @@ async fn query_volcengine(
     {
         VolcCall::Auth(detail) => return Ok(expired_key_error(detail)),
         VolcCall::Transient(detail) => return Err(format!("GetCodingPlanUsage: {detail}")),
-        VolcCall::Soft(detail) => soft_errors.push(format!("GetCodingPlanUsage: {detail}")),
+        VolcCall::Soft(failure) => {
+            soft_status = soft_status.or(failure.status);
+            soft_errors.push(format!("GetCodingPlanUsage: {}", failure.message));
+        }
         VolcCall::Body(body) => {
             let result = body.get("Result").unwrap_or(&body);
             let tiers = parse_coding_plan_tiers(result);
@@ -1782,7 +1809,10 @@ async fn query_volcengine(
     }
 
     if !soft_errors.is_empty() {
-        Ok(make_error(soft_errors.join("; ")))
+        Ok(make_error(ReplyFailure {
+            message: soft_errors.join("; "),
+            status: soft_status,
+        }))
     } else if !empty_responses.is_empty() {
         // 签名已通过、请求到达业务层，但响应里没有可解析的额度。带上原始响应，
         // 便于核对真实字段名/包裹层，或确认确实未订阅。
@@ -1803,6 +1833,7 @@ async fn query_volcengine(
 /// 构造"凭据缺失 / 域名未命中"的失败结果（NotFound 状态 + 明确错误文案）。
 fn coding_plan_not_found(error: &str) -> SubscriptionQuota {
     SubscriptionQuota {
+        failure_kind: None,
         tool: "coding_plan".to_string(),
         credential_status: CredentialStatus::NotFound,
         credential_message: None,

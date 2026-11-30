@@ -33,8 +33,6 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWrite
 use super::WorkBuddyAccountManager;
 use crate::error::AppError;
 
-/// 当前账号查过之后这么久内直接用缓存（手动刷新除外）。
-pub(super) const QUOTA_CACHE_TTL_MS: i64 = 5 * 60 * 1000;
 /// 整个会话（连接 + 握手 + 一次后端请求）的超时；WorkBuddy 自己对后端的超时是 50 秒。
 const SESSION_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_FRAME: usize = 1024 * 1024;
@@ -160,14 +158,13 @@ pub(super) enum FetchError {
     Failed(String),
 }
 
-/// 这个账号的套餐与积分。别的号直接给缓存；当前号在缓存过期（或 `force`）且 WorkBuddy 在运行时
-/// 经 WBIPC 查一次并写回账号表。
+/// 这个账号的套餐与积分。别的号直接给账号表里存的上次结果；当前号在 WorkBuddy 运行时经
+/// WBIPC 查一次并写回账号表。多久之内不重查由统一刷新入口决定，这里每次都真的查。
 pub async fn account_quota(
     manager: Arc<WorkBuddyAccountManager>,
     account_id: String,
-    force: bool,
 ) -> Result<WorkBuddyQuota, AppError> {
-    // 同一时间只开一条会话：几个界面同时要额度时，后来的直接吃前一个写好的缓存
+    // 同一时间只开一条会话
     let _gate = manager.quota_gate.lock().await;
     let ctx = blocking(&manager, {
         let id = account_id.clone();
@@ -186,14 +183,6 @@ pub async fn account_quota(
             Some(QuotaUnavailable::NotCurrent),
             None,
         ));
-    }
-    let now = chrono::Utc::now().timestamp_millis();
-    if !force {
-        if let Some(cached) = &ctx.cached {
-            if now - cached.queried_at < QUOTA_CACHE_TTL_MS {
-                return Ok(reply(Some(cached.clone()), None, None));
-            }
-        }
     }
     if !ctx.running {
         return Ok(reply(
