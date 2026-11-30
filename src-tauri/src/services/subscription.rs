@@ -1875,9 +1875,12 @@ fn account_quota_with_cache(
 /// 分支的"过期也试一把"重试同样用 `?` 传播瞬时错误——不能折叠成"已过期"，
 /// 否则一次网络抖动会被误报成确定性的凭据过期。
 pub async fn get_subscription_quota(tool: &str) -> Result<SubscriptionQuota, QuotaFetchError> {
-    match tool {
-        "claude" => get_local_claude_quota().await,
-        "codex" => {
+    let Some(client) = SubscriptionClient::of(tool) else {
+        return Ok(SubscriptionQuota::not_found(tool));
+    };
+    match client {
+        SubscriptionClient::Claude => get_local_claude_quota().await,
+        SubscriptionClient::Codex => {
             let (token, account_id, status, message) = read_codex_credentials();
 
             match status {
@@ -1919,7 +1922,7 @@ pub async fn get_subscription_quota(tool: &str) -> Result<SubscriptionQuota, Quo
                 }
             }
         }
-        "gemini" => {
+        SubscriptionClient::Gemini => {
             let (token, refresh_token, status, message) = read_gemini_credentials();
 
             match status {
@@ -1955,9 +1958,38 @@ pub async fn get_subscription_quota(tool: &str) -> Result<SubscriptionQuota, Quo
                 }
             }
         }
-        "grokbuild" => crate::services::subscription_grok::get_grok_subscription_quota().await,
-        "agy" => crate::services::subscription_agy::get_agy_subscription_quota().await,
-        _ => Ok(SubscriptionQuota::not_found(tool)),
+        SubscriptionClient::GrokBuild => {
+            crate::services::subscription_grok::get_grok_subscription_quota().await
+        }
+        SubscriptionClient::Agy => {
+            crate::services::subscription_agy::get_agy_subscription_quota().await
+        }
+    }
+}
+
+/// 有「客户端自己的登录」订阅额度可查的客户端：应用表里 `official_subscription` 为真的
+/// 应用各有一个成员（`tests::every_official_subscription_app_has_a_fetcher` 守着），
+/// [`get_subscription_quota`] 按成员分派、不写 `_ =>`，加了成员没写取数编译不过。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubscriptionClient {
+    Claude,
+    Codex,
+    Gemini,
+    GrokBuild,
+    Agy,
+}
+
+impl SubscriptionClient {
+    /// 应用 id 对应的客户端；这个应用没有官方订阅额度时为 `None`。
+    fn of(tool: &str) -> Option<Self> {
+        match tool {
+            "claude" => Some(Self::Claude),
+            "codex" => Some(Self::Codex),
+            "gemini" => Some(Self::Gemini),
+            "grokbuild" => Some(Self::GrokBuild),
+            "agy" => Some(Self::Agy),
+            _ => None,
+        }
     }
 }
 
@@ -1973,6 +2005,20 @@ fn now_millis() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 应用表说有官方订阅额度（`official_subscription`）的应用，取数分派里都要有它；
+    /// 反过来，分派里有的应用表也要标上。漏了哪边，官方卡的额度都会静默不显示。
+    #[test]
+    fn every_official_subscription_app_has_a_fetcher() {
+        for app in crate::app_config::AppType::all() {
+            assert_eq!(
+                SubscriptionClient::of(app.as_str()).is_some(),
+                app.spec().official_subscription,
+                "{}: AppSpec.official_subscription and get_subscription_quota disagree",
+                app.as_str()
+            );
+        }
+    }
 
     // ── 绑号卡额度：令牌过期时才借 Claude Code 的缓存，太旧的缓存不用 ──
 

@@ -74,13 +74,6 @@ function accountsSignature(queryKey: QueryKey, data: unknown): string | null {
     const ids = (status?.accounts ?? []).map((account) => account.id).sort();
     return JSON.stringify([status?.default_account_id ?? null, ids]);
   }
-  // Copilot CLI 当前登录的账号：没绑号的 Copilot CLI 官方卡跟着它
-  if (queryKey[0] === "copilot" && queryKey[1] === "cli-signed-in-account") {
-    return JSON.stringify(
-      (data as { accountId?: string | null } | null | undefined)?.accountId ??
-        null,
-    );
-  }
   return null;
 }
 
@@ -88,9 +81,10 @@ const isQuotaSourcesQuery = (queryKey: QueryKey) =>
   queryKey[0] === "providers" && queryKey[2] === QUOTA_SOURCES;
 
 /**
- * 授权中心的账号、默认账号，或 Copilot CLI 的登录变了：没绑号的卡跟的是默认账号，额度来源
- * 要重新解析。这些状态各有各的刷新入口（登录、移除、设默认、轮询、回到窗口），这里统一盯
- * 它们的查询结果，变了就让额度来源失效。
+ * 授权中心的账号、默认账号变了：没绑号的卡跟的是默认账号，额度来源要重新解析。这些状态
+ * 各有各的刷新入口（登录、移除、设默认、轮询、回到窗口），这里统一盯它们的查询结果，变了
+ * 就让额度来源失效。Copilot CLI 的登录由后端解析来源时读，不在这里盯：额度来源自己过期后
+ * 回到窗口会重取，Copilot CLI 官方卡上的 ↻ 也会让它重新解析。
  *
  * 额度来源自己的查询重试完仍然失败时，在控制台记一次（每个应用到下次成功为止只记一次）：
  * 这时卡片没有额度区，也没有别的提示。

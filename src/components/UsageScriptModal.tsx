@@ -13,7 +13,10 @@ import {
 import { isCopilotByok } from "@/config/copilotConfig";
 import { useSettingsQuery } from "@/lib/query";
 import { resolveManagedAccountId } from "@/lib/authBinding";
-import { resolveCodexOfficialIdentity } from "@/utils/providerCapabilities";
+import {
+  isOfficialSubscriptionCard,
+  resolveCodexOfficialIdentity,
+} from "@/utils/providerCapabilities";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useDarkMode } from "@/hooks/useDarkMode";
 import {
@@ -187,44 +190,6 @@ const TEMPLATE_NAME_KEYS: Record<string, string> = {
     "usageScript.templateOfficialSubscription",
 };
 
-function isOfficialSubscriptionProvider(provider: Provider, appId: AppId) {
-  if (!appHas(appId, "officialSubscription")) return false;
-  if (provider.category === "official") return true;
-
-  const config = provider.settingsConfig as Record<string, any>;
-  if (appId === "claude") {
-    const baseUrl = config?.env?.ANTHROPIC_BASE_URL;
-    return !baseUrl || (typeof baseUrl === "string" && baseUrl.trim() === "");
-  }
-  if (appId === "codex") {
-    const apiKey = config?.auth?.OPENAI_API_KEY;
-    const bearerToken =
-      typeof config?.config === "string"
-        ? extractCodexExperimentalBearerToken(config.config)
-        : undefined;
-    return (
-      !bearerToken &&
-      (!apiKey || (typeof apiKey === "string" && apiKey.trim() === ""))
-    );
-  }
-  if (appId === "gemini" || appId === "agy") {
-    const env = config?.env || {};
-    const apiKey = env.GEMINI_API_KEY;
-    const baseUrl = env.GOOGLE_GEMINI_BASE_URL;
-    return (
-      (!apiKey || (typeof apiKey === "string" && apiKey.trim() === "")) &&
-      (!baseUrl || (typeof baseUrl === "string" && baseUrl.trim() === ""))
-    );
-  }
-  // grokbuild 不做配置启发式，只认上方的 category === "official"：官方态判定
-  // 在后端是 TOML 解析（grok_config::is_official_live_config），正则无法忠实
-  // 镜像（引号键/inline table/非法 TOML 均会误判为官方），误判会让本组件的
-  // state 初始化丢弃已保存的非官方脚本。claude/codex/gemini 的启发式建立在
-  // 已解析的 JSON 字段上是精确的，不受此限。官方判定以 category 为 SSOT 的
-  // 理由见 ProviderCard 中的注释。
-  return false;
-}
-
 const NATIVE_USAGE_TEMPLATES = new Set<string>([
   TEMPLATE_TYPES.GITHUB_COPILOT,
   TEMPLATE_TYPES.TOKEN_PLAN,
@@ -389,10 +354,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
   const balanceProvider = detectBalanceProvider(providerCredentials.baseUrl);
   const isBoundCodexOfficial =
     resolveCodexOfficialIdentity(appId, provider) === "managed_account";
-  const isOfficialSubscription = isOfficialSubscriptionProvider(
-    provider,
-    appId,
-  );
+  const isOfficialSubscription = isOfficialSubscriptionCard(provider, appId);
   // Copilot CLI 官方卡：只有 Copilot Premium 额度一种查询；没设置过时，绑了授权中心账号的卡
   // 默认打开（和卡片上的显示一致）。
   const isCopilotCliOfficial =
@@ -775,8 +737,8 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
           accountId = signedIn.accountId;
         }
         const usage = accountId
-          ? await copilotGetUsageForAccount(accountId)
-          : await copilotGetUsage();
+          ? await copilotGetUsageForAccount(accountId, "manual")
+          : await copilotGetUsage("manual");
         const premium = usage.quota_snapshots.premium_interactions;
         const used = premium.entitlement - premium.remaining;
         const summary = `[${usage.copilot_plan}] ${t("usage.remaining")} ${premium.remaining}/${premium.entitlement} (${t("usageScript.resetDate")}: ${usage.quota_reset_date})`;

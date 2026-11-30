@@ -1,6 +1,7 @@
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { AppId } from "@/lib/api/types";
 import type { ManagedAuthStatus } from "@/lib/api/auth";
+import type { CopilotQuotaSnapshot } from "@/lib/api/copilot";
 import type { QuotaSourceKey } from "@/lib/api/subscription";
 import type { UsageResult } from "@/types";
 import type {
@@ -8,6 +9,7 @@ import type {
   SubscriptionQuota,
 } from "@/types/subscription";
 import { usageKeys } from "@/lib/query/usage";
+import { copilotQuotaFromUsage, type CopilotQuota } from "@/lib/query/copilot";
 import { subscriptionKeys } from "@/lib/query/subscription";
 import { managedAuthStatusQueryKey } from "@/lib/query/managedAuth";
 import { accountQuotaRegistration } from "@/components/quota/quotaRegistry";
@@ -25,12 +27,8 @@ type UsageCacheUpdatedPayload =
       providerId?: string | null;
       data: UsageResult;
     }
-  | {
-      kind: "subscription";
-      key?: QuotaSourceKey;
-      appType?: AppId | null;
-      data: SubscriptionQuota;
-    }
+  | { kind: "subscription"; key: QuotaSourceKey; data: SubscriptionQuota }
+  | { kind: "copilot"; key: QuotaSourceKey; data: CopilotQuotaSnapshot }
   // CodeBuddy、WorkBuddy 不在托盘里，只有界面自己的查询会写它们的键：结果已经随命令返回
   | { kind: "codebuddy" | "workbuddy"; key?: QuotaSourceKey; data: unknown };
 
@@ -46,40 +44,70 @@ function keepPlanName<T extends SubscriptionQuota>(
     : data;
 }
 
+/**
+ * 一个账号键在界面查询缓存里对应的键（和登记表里的一致）：按账号 id 的那条；这个号是授权
+ * 中心的默认账号时，没绑账号、跟着默认账号走的卡用的 "default" 那条也算。
+ */
+function accountQueryKeys(
+  queryClient: QueryClient,
+  key: Extract<QuotaSourceKey, { kind: "account" }>,
+): (readonly unknown[])[] {
+  const entry = accountQuotaRegistration(key.service);
+  if (!entry) return [];
+  const { keyPrefix, defaultAccountOf } = entry.account;
+  const keys: (readonly unknown[])[] = [[...keyPrefix, key.accountId]];
+  if (defaultAccountOf) {
+    const status = queryClient.getQueryData<ManagedAuthStatus>(
+      managedAuthStatusQueryKey(defaultAccountOf),
+    );
+    if (status?.default_account_id === key.accountId) {
+      keys.push([...keyPrefix, "default"]);
+    }
+  }
+  return keys;
+}
+
 function syncSubscription(
   queryClient: QueryClient,
   key: QuotaSourceKey,
   data: SubscriptionQuota,
 ) {
-  const write = (queryKey: readonly unknown[]) =>
-    queryClient.setQueryData<SubscriptionQuota>(queryKey, (previous) =>
-      keepPlanName(data, previous),
-    );
   if (key.kind === "clientLogin") {
-    write(subscriptionKeys.quota(key.app as AppId));
+    queryClient.setQueryData<SubscriptionQuota>(
+      subscriptionKeys.quota(key.app as AppId),
+      (previous) => keepPlanName(data, previous),
+    );
     return;
   }
   if (key.kind !== "account") return;
-  // 账号额度在界面查询缓存里的键和登记表里的一致
-  const entry = accountQuotaRegistration(key.service);
-  if (!entry) return;
-  const { keyPrefix, defaultAccountOf } = entry.account;
-  if (key.service === "claude") {
-    // 这条缓存的结果带着账号的套餐：额度换新的，套餐留着
-    queryClient.setQueryData<ClaudeAccountQuota>(
-      [...keyPrefix, key.accountId],
-      (previous) => ({ ...keepPlanName(data, previous), plan: previous?.plan }),
-    );
-    return;
+  for (const queryKey of accountQueryKeys(queryClient, key)) {
+    if (key.service === "claude") {
+      // 这条缓存的结果带着账号的套餐：额度换新的，套餐留着
+      queryClient.setQueryData<ClaudeAccountQuota>(queryKey, (previous) => ({
+        ...keepPlanName(data, previous),
+        plan: previous?.plan,
+      }));
+    } else {
+      queryClient.setQueryData<SubscriptionQuota>(queryKey, (previous) =>
+        keepPlanName(data, previous),
+      );
+    }
   }
-  write([...keyPrefix, key.accountId]);
-  // 没绑账号、跟着默认账号走的卡用的是 "default" 这条缓存
-  if (!defaultAccountOf) return;
-  const status = queryClient.getQueryData<ManagedAuthStatus>(
-    managedAuthStatusQueryKey(defaultAccountOf),
-  );
-  if (status?.default_account_id === key.accountId) {
-    write([...keyPrefix, "default"]);
+}
+
+/**
+ * Copilot 账号的原始用量 → `useCopilotQuota` 用的那条缓存（卡片、授权中心的账号行共用）。
+ * 没查到的通知不写：查询命令对没查到一律报错，界面留着上一次查到的，这里和它保持一致。
+ */
+function syncCopilot(
+  queryClient: QueryClient,
+  key: QuotaSourceKey,
+  data: CopilotQuotaSnapshot,
+) {
+  if (key.kind !== "account" || !data.usage) return;
+  const quota = copilotQuotaFromUsage(data.usage, data.queriedAt ?? Date.now());
+  for (const queryKey of accountQueryKeys(queryClient, key)) {
+    queryClient.setQueryData<CopilotQuota>(queryKey, quota);
   }
 }
 
@@ -99,13 +127,9 @@ export function useUsageCacheBridge() {
         payload.data,
       );
     } else if (payload.kind === "subscription") {
-      // 旧形状的通知只带应用：客户端自己的登录
-      const key: QuotaSourceKey | undefined =
-        payload.key ??
-        (payload.appType
-          ? { kind: "clientLogin", app: payload.appType }
-          : undefined);
-      if (key) syncSubscription(queryClient, key, payload.data);
+      syncSubscription(queryClient, payload.key, payload.data);
+    } else if (payload.kind === "copilot") {
+      syncCopilot(queryClient, payload.key, payload.data);
     }
   });
 }

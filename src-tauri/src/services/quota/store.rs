@@ -5,6 +5,7 @@ use std::sync::RwLock;
 
 use serde::{Deserialize, Serialize};
 
+use super::copilot::CopilotQuota;
 use super::failure::{classify, QuotaFailureKind, QuotaFetchError, KEEP_LAST_GOOD_MS};
 use super::key::QuotaSourceKey;
 use crate::provider::UsageResult;
@@ -18,6 +19,8 @@ use crate::services::workbuddy_account::{QuotaUnavailable, WorkBuddyQuota};
 pub enum QuotaRaw {
     Subscription(SubscriptionQuota),
     Script(UsageResult),
+    /// GitHub Copilot 账号的原始用量（三项额度各带次数）
+    Copilot(CopilotQuota),
     /// CodeBuddy 账号的套餐与积分
     Codebuddy(CodebuddyQuota),
     /// WorkBuddy 账号的套餐与积分（带这次没刷新成的原因）
@@ -30,6 +33,7 @@ pub enum QuotaRaw {
 pub enum QuotaShape {
     Subscription,
     Script,
+    Copilot,
     Codebuddy,
     Workbuddy,
 }
@@ -41,6 +45,7 @@ impl QuotaRaw {
         match self {
             Self::Subscription(quota) => quota.success,
             Self::Script(result) => result.success,
+            Self::Copilot(quota) => quota.usage.is_some(),
             Self::Codebuddy(quota) => quota.success,
             Self::Workbuddy(quota) => quota.snapshot.is_some(),
         }
@@ -50,6 +55,7 @@ impl QuotaRaw {
         match self {
             Self::Subscription(_) => QuotaShape::Subscription,
             Self::Script(_) => QuotaShape::Script,
+            Self::Copilot(_) => QuotaShape::Copilot,
             Self::Codebuddy(_) => QuotaShape::Codebuddy,
             Self::Workbuddy(_) => QuotaShape::Workbuddy,
         }
@@ -75,6 +81,7 @@ impl QuotaRaw {
         match &mut self {
             Self::Subscription(quota) => quota.failure_kind = kind,
             Self::Script(result) => result.failure_kind = kind,
+            Self::Copilot(quota) => quota.failure_kind = kind,
             Self::Codebuddy(quota) => quota.failure_kind = kind,
             Self::Workbuddy(_) => {}
         }
@@ -100,10 +107,25 @@ impl QuotaRaw {
         let json = match self {
             Self::Subscription(quota) => serde_json::to_value(quota),
             Self::Script(result) => serde_json::to_value(result),
+            Self::Copilot(quota) => serde_json::to_value(quota),
             Self::Codebuddy(quota) => serde_json::to_value(quota),
             Self::Workbuddy(quota) => serde_json::to_value(quota),
         };
         json.unwrap_or(serde_json::Value::Null)
+    }
+
+    pub fn as_copilot(&self) -> Option<&CopilotQuota> {
+        match self {
+            Self::Copilot(quota) => Some(quota),
+            _ => None,
+        }
+    }
+
+    pub fn into_copilot(self) -> Option<CopilotQuota> {
+        match self {
+            Self::Copilot(quota) => Some(quota),
+            _ => None,
+        }
     }
 
     pub fn into_codebuddy(self) -> Option<CodebuddyQuota> {
@@ -130,6 +152,9 @@ impl QuotaRaw {
                 data: None,
                 error: None,
             }),
+            QuotaShape::Copilot => {
+                Self::Copilot(CopilotQuota::failed(QuotaFailureKind::Unavailable, None))
+            }
             QuotaShape::Codebuddy => {
                 let mut quota = CodebuddyQuota::failed(CredentialStatus::NotFound, "");
                 quota.error = None;
@@ -167,6 +192,9 @@ impl QuotaRaw {
                 data: None,
                 error: Some(message.to_string()),
             }),
+            QuotaShape::Copilot => {
+                Self::Copilot(CopilotQuota::failed(kind, Some(message.to_string())))
+            }
             QuotaShape::Codebuddy => {
                 let mut quota = CodebuddyQuota::failed(status, message);
                 quota.failure_kind = Some(kind);
@@ -195,6 +223,12 @@ impl From<SubscriptionQuota> for QuotaRaw {
 impl From<UsageResult> for QuotaRaw {
     fn from(result: UsageResult) -> Self {
         Self::Script(result)
+    }
+}
+
+impl From<CopilotQuota> for QuotaRaw {
+    fn from(quota: CopilotQuota) -> Self {
+        Self::Copilot(quota)
     }
 }
 
@@ -544,6 +578,77 @@ mod tests {
         store.invalidate(&key);
     }
 
+    fn copilot(remaining: i64) -> CopilotQuota {
+        CopilotQuota::fetched(crate::services::quota::copilot::tests::usage(
+            300, remaining,
+        ))
+    }
+
+    fn copilot_remaining(store: &QuotaStore, key: &QuotaSourceKey) -> Option<i64> {
+        store
+            .with_entry(key, |entry| {
+                let usage = entry.shown()?.as_copilot()?.usage.as_ref()?;
+                Some(usage.quota_snapshots.premium_interactions.remaining)
+            })
+            .flatten()
+    }
+
+    /// Copilot 账号键下只有一种形状：GitHub 的原始用量。写进去读得回来，成败和失败类别
+    /// 都按它自己的规则归。
+    #[test]
+    fn copilot_account_keys_hold_the_raw_usage() {
+        let store = QuotaStore::new();
+        let key = QuotaSourceKey::account(QuotaAccountService::Copilot, "gh");
+        assert_eq!(key.shape(), QuotaShape::Copilot);
+
+        store.put_at(key.clone(), copilot(180).into(), 1_000);
+        let entry = store.get(&key).unwrap();
+        assert_eq!(entry.raw().shape(), QuotaShape::Copilot);
+        assert!(entry.raw().success());
+        assert_eq!(entry.failure(), None);
+        assert_eq!(entry.last_success_at(), Some(1_000));
+        assert_eq!(copilot_remaining(&store, &key), Some(180));
+        assert_eq!(
+            entry.raw().to_json()["usage"]["quota_snapshots"]["premium_interactions"]["remaining"],
+            serde_json::json!(180)
+        );
+
+        // 瞬时失败：上一次查到的用量留着，窗口内照常展示
+        store.put_error_at(key.clone(), &transport("timed out"), 2_000);
+        let entry = store.get(&key).unwrap();
+        assert_eq!(entry.failure(), Some(QuotaFailureKind::Transient));
+        assert!(entry.shown_at(1_000 + KEEP_LAST_GOOD_MS - 1).is_some());
+        assert!(entry.shown_at(1_000 + KEEP_LAST_GOOD_MS).is_none());
+        assert_eq!(
+            copilot_remaining(&store, &key),
+            None,
+            "真实时间早过了展示窗口"
+        );
+
+        // 确定性失败：换成带类别的失败占位，旧用量不再留
+        store.put_error_at(
+            key.clone(),
+            &QuotaFetchError::login_expired("token rejected"),
+            3_000,
+        );
+        let entry = store.get(&key).unwrap();
+        assert_eq!(entry.raw().shape(), QuotaShape::Copilot);
+        assert!(!entry.raw().success());
+        assert_eq!(entry.failure(), Some(QuotaFailureKind::LoginExpired));
+        assert_eq!(
+            entry.raw().as_copilot().and_then(|q| q.error.as_deref()),
+            Some("token rejected")
+        );
+
+        // 诊断快照里看得到这一条
+        let summary = &store.snapshot_at(3_000)[0];
+        assert_eq!(
+            (summary.key.clone(), summary.shape, summary.success),
+            (key, QuotaShape::Copilot, false)
+        );
+        assert_eq!(summary.failure, Some(QuotaFailureKind::LoginExpired));
+    }
+
     #[test]
     fn provider_keys_isolated_by_app() {
         let store = QuotaStore::new();
@@ -713,7 +818,7 @@ mod tests {
             ),
             (
                 QuotaSourceKey::account(QuotaAccountService::Copilot, "gh"),
-                QuotaShape::Script,
+                QuotaShape::Copilot,
             ),
             (
                 QuotaSourceKey::account(QuotaAccountService::Codebuddy, "cb"),
@@ -765,6 +870,7 @@ mod tests {
                     QuotaShape::Subscription => {
                         store.put_at(key.clone(), fake_quota(true).into(), 1_000)
                     }
+                    QuotaShape::Copilot => store.put_at(key.clone(), copilot(180).into(), 1_000),
                     _ => None,
                 };
                 store.put_error_at(key.clone(), &QuotaFetchError::new(kind, "boom"), 2_000);

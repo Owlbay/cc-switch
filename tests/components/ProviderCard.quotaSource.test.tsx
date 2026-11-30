@@ -111,11 +111,11 @@ describe("ProviderCard draws the quota source resolved by the backend", () => {
   });
 
   it.each<[QuotaDisplay, AppId]>([
-    [{ kind: "copilotCli" }, "copilot"],
+    [{ kind: "copilotCli", accountId: "gh-1", cliLogin: null }, "copilot"],
     [{ kind: "copilot", accountId: "gh-1" }, "claude"],
     [{ kind: "codexAccount", accountId: null }, "claude"],
     [{ kind: "xaiAccount", accountId: "xai-1" }, "codex"],
-    [{ kind: "workbuddy" }, "workbuddy"],
+    [{ kind: "workbuddy", accountId: "wb-1" }, "workbuddy"],
     [{ kind: "codebuddy", accountId: "u1" }, "codebuddy"],
     [{ kind: "kimi", accountId: "relay" }, "kimi"],
     [{ kind: "claudeAccount", accountId: "work:org" }, "claude"],
@@ -149,12 +149,12 @@ describe("ProviderCard draws the quota source resolved by the backend", () => {
     );
 
     renderCard({
-      source: quotaSource({ kind: "codexAccount", accountId: null }, null),
+      source: quotaSource({ kind: "codexAccount", accountId: null }, 5),
     });
     expect(footerProps).toHaveBeenLastCalledWith(
       "codexAccount",
       expect.objectContaining({
-        source: expect.objectContaining({ autoQueryMinutes: null }),
+        source: expect.objectContaining({ autoQueryMinutes: 5 }),
       }),
     );
   });

@@ -23,17 +23,13 @@ use tauri::{Emitter, Manager};
 
 use crate::app_config::AppType;
 use crate::error::AppError;
-use crate::provider::Provider;
+use crate::provider::{usage_template, Provider};
 use crate::provider_kind::ProviderKind;
 use crate::services::quota::{
-    self, QuotaAccountService, QuotaFailureKind, QuotaRaw, QuotaRuntime, QuotaSource,
-    QuotaSourceKey, QuotaStore, QuotaTrigger,
+    self, CopilotQuota, QuotaAccountService, QuotaFailureKind, QuotaRaw, QuotaRuntime, QuotaSource,
+    QuotaSourceKey, QuotaStore, QuotaTrigger, COPILOT_UNIT_PREMIUM,
 };
 use crate::store::AppState;
-
-const TEMPLATE_TYPE_GITHUB_COPILOT: &str = "github_copilot";
-/// Copilot 用量结果的单位（`commands::provider` 的 `COPILOT_UNIT_PREMIUM`）：Credits（接口里仍叫 premium_interactions）。
-const COPILOT_UNIT_PREMIUM: &str = "requests";
 
 pub const TRAY_ID: &str = "cc-switch";
 
@@ -898,22 +894,30 @@ fn is_known_tier(name: &str) -> bool {
     TIER_GROUPS.iter().any(|(_, names)| names.contains(&name))
 }
 
-fn format_subscription_quota(
+/// 没查到时托盘写什么：类别读仓库条目上记的那个（`QuotaEntry::failure`，由
+/// `quota::classify` 归好），这里不再看凭据状态或结果里的字段另归一遍。没登录 / 读不到
+/// 凭据 / 授权中心里没有这个号时不说话（和卡片一致）。
+fn failure_view(kind: Option<QuotaFailureKind>) -> Option<QuotaView> {
+    match kind {
+        Some(QuotaFailureKind::NoCredentials) => None,
+        Some(QuotaFailureKind::LoginExpired) => Some(QuotaView::Failed(QuotaFailure::LoginExpired)),
+        Some(QuotaFailureKind::TokenRefreshPending) => {
+            Some(QuotaView::Failed(QuotaFailure::TokenRefreshPending))
+        }
+        Some(
+            QuotaFailureKind::ConfigError
+            | QuotaFailureKind::Transient
+            | QuotaFailureKind::Unavailable,
+        )
+        | None => Some(QuotaView::Failed(QuotaFailure::Other)),
+    }
+}
+
+/// 查到的订阅额度要画的行。
+fn subscription_lines(
     texts: &TrayTexts,
     quota: &crate::services::subscription::SubscriptionQuota,
 ) -> Option<QuotaView> {
-    use crate::services::subscription::CredentialStatus;
-    if !quota.success {
-        // 没有凭据 / 凭据读不懂时不说话（和卡片一致）。
-        return match quota.credential_status {
-            CredentialStatus::NotFound | CredentialStatus::ParseError => None,
-            CredentialStatus::Expired => Some(QuotaView::Failed(QuotaFailure::LoginExpired)),
-            CredentialStatus::RefreshPending => {
-                Some(QuotaView::Failed(QuotaFailure::TokenRefreshPending))
-            }
-            CredentialStatus::Valid => Some(QuotaView::Failed(QuotaFailure::Other)),
-        };
-    }
     let entries: Vec<TierEntry<'_>> = quota
         .tiers
         .iter()
@@ -959,7 +963,7 @@ fn amount(value: f64, unit: Option<&str>) -> String {
     }
 }
 
-/// 不认识档名的一条脚本结果（余额、Copilot、自定义脚本），照卡片 `UsageFooter.planLine`。
+/// 不认识档名的一条脚本结果（余额、Copilot 用量模板、自定义脚本），照卡片 `UsageFooter.planLine`。
 fn plan_line(texts: &TrayTexts, data: &crate::provider::UsageData) -> Option<QuotaLine> {
     if data.is_valid == Some(false) {
         return Some(QuotaLine {
@@ -1007,23 +1011,20 @@ fn plan_line(texts: &TrayTexts, data: &crate::provider::UsageData) -> Option<Quo
     })
 }
 
-fn format_script_result(
-    texts: &TrayTexts,
-    result: &crate::provider::UsageResult,
-) -> Option<QuotaView> {
-    if !result.success {
-        // 没登录 / 授权中心里没有这个号时不说话（和订阅额度、卡片一致）
-        return match result.failure_kind {
-            Some(QuotaFailureKind::NoCredentials) => None,
-            Some(QuotaFailureKind::LoginExpired) => {
-                Some(QuotaView::Failed(QuotaFailure::LoginExpired))
-            }
-            Some(QuotaFailureKind::TokenRefreshPending) => {
-                Some(QuotaView::Failed(QuotaFailure::TokenRefreshPending))
-            }
-            _ => Some(QuotaView::Failed(QuotaFailure::Other)),
-        };
-    }
+/// Copilot 账号的原始用量在托盘上只画 Credits 一行（和卡片第一行同一个百分比）；
+/// 当前计划不含 Credits 时不显示。
+fn copilot_lines(texts: &TrayTexts, quota: &CopilotQuota) -> Option<QuotaView> {
+    let utilization = quota.premium_utilization()?;
+    Some(QuotaView::Lines(vec![tier_line(
+        texts,
+        texts.tier_premium,
+        utilization,
+        None,
+    )]))
+}
+
+/// 查到的脚本结果要画的行。
+fn script_lines(texts: &TrayTexts, result: &crate::provider::UsageResult) -> Option<QuotaView> {
     let data = result.data.as_ref()?;
     // commands::provider 的 token_plan / official_subscription 分支把每档扁平化成一条
     // UsageData（plan_name 是档名），按档名恢复成档位；其余（余额、Copilot、自定义脚本）一条一行。
@@ -1195,14 +1196,20 @@ fn cached_usage_view(
     // 只按这个来源自己的键读，没有就不显示：绑号卡不拿别的号、客户端登录或供应商脚本
     // 留下的快照顶替；卡片查到的和托盘悬停查到的写在同一个键下，两边不会各说各的。
     quota_store
-        .with_entry(key?, |entry| match entry.shown() {
-            Some(QuotaRaw::Subscription(quota)) => format_subscription_quota(texts, quota),
-            // Copilot/coding_plan/balance/自定义脚本
-            Some(QuotaRaw::Script(result)) => format_script_result(texts, result),
-            // 这两种形状的应用不在托盘里
-            Some(QuotaRaw::Codebuddy(_) | QuotaRaw::Workbuddy(_)) => None,
+        .with_entry(key?, |entry| {
             // 瞬时失败、上一次成功的结果已经不可信（或从没成功过）：和卡片一样按失败显示
-            None => Some(QuotaView::Failed(QuotaFailure::Other)),
+            let Some(raw) = entry.shown() else {
+                return Some(QuotaView::Failed(QuotaFailure::Other));
+            };
+            match raw {
+                // 这两种形状的应用不在托盘里
+                QuotaRaw::Codebuddy(_) | QuotaRaw::Workbuddy(_) => None,
+                _ if !raw.success() => failure_view(entry.failure()),
+                QuotaRaw::Subscription(quota) => subscription_lines(texts, quota),
+                // coding_plan / balance / 自定义脚本
+                QuotaRaw::Script(result) => script_lines(texts, result),
+                QuotaRaw::Copilot(quota) => copilot_lines(texts, quota),
+            }
         })
         .flatten()
 }
@@ -1472,7 +1479,7 @@ fn is_copilot_proxy(app: &AppType, provider: &Provider) -> bool {
             .as_ref()
             .and_then(|meta| meta.usage_script.as_ref())
             .and_then(|script| script.template_type.as_deref())
-            == Some(TEMPLATE_TYPE_GITHUB_COPILOT)
+            == Some(usage_template::GITHUB_COPILOT)
 }
 
 /// 绑定或默认使用的官方托管账号显示名（同主界面卡片副标题口径）。
@@ -3736,7 +3743,7 @@ pub(crate) async fn refresh_panel_provider_usage(app: &tauri::AppHandle) {
             let Some(source) = quota::resolve(app_type, provider, &runtime) else {
                 continue;
             };
-            // 只补查经脚本查询取数的来源（余额、套餐、Copilot）；间隔为 0 是关掉了自动查询
+            // 只补查按供应商存的来源（余额、套餐）和 Copilot 账号；间隔为 0 是关掉了自动查询
             let (Some(request), Some(interval_minutes)) =
                 (source.request(), source.panel_refresh_minutes())
             else {

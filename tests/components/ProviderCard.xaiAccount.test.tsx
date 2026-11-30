@@ -5,7 +5,7 @@ import { ProviderCard } from "@/components/providers/ProviderCard";
 import type { ManagedAuthStatus } from "@/lib/api";
 import type { Provider } from "@/types";
 import { createTestQueryClient } from "../utils/testQueryClient";
-import { quotaSource, seedQuotaSource } from "../utils/quotaSource";
+import { resolvedQuotaSource, seedQuotaSource } from "../utils/quotaSource";
 
 const authGetStatus = vi.hoisted(() => vi.fn());
 
@@ -92,21 +92,14 @@ const status = (
 
 function renderCard(provider: Provider, planName?: string) {
   const queryClient = createTestQueryClient();
-  // xAI OAuth 卡的额度属于它的 xAI 账号（没绑时为授权中心的默认账号）；
-  // 旧数据里用量模板是 github_copilot 的卡，后端先认成 Copilot 卡
-  if (provider.meta?.providerType === "xai_oauth") {
-    seedQuotaSource(
-      queryClient,
-      "claude",
-      provider.id,
-      provider.meta.usage_script?.templateType === "github_copilot"
-        ? quotaSource({ kind: "copilot", accountId: null })
-        : quotaSource({
-            kind: "xaiAccount",
-            accountId: provider.meta.authBinding?.accountId ?? null,
-          }),
-    );
-  }
+  // 额度来源取后端对这张卡解析出的那份：xAI OAuth 卡的额度属于它的 xAI 账号（没绑时为
+  // 授权中心的默认账号）；旧数据里用量模板是 github_copilot 的卡，后端先认成 Copilot 卡
+  seedQuotaSource(
+    queryClient,
+    "claude",
+    provider.id,
+    resolvedQuotaSource("claude", provider),
+  );
   if (planName) {
     queryClient.setQueryData(
       [

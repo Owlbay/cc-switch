@@ -6,6 +6,8 @@ import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
 import { subscriptionKeys } from "@/lib/query/subscription";
 import { usageKeys } from "@/lib/query/usage";
 import { managedAuthStatusQueryKey } from "@/lib/query/managedAuth";
+import { copilotQuotaFromUsage, copilotQuotaKey } from "@/lib/query/copilot";
+import type { CopilotUsageResponse } from "@/lib/api/copilot";
 import type { SubscriptionQuota } from "@/types/subscription";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
@@ -31,6 +33,34 @@ const quota = (
   queriedAt: 1,
   ...overrides,
 });
+
+/** 一份 GitHub 用量回包：Credits 总额 `entitlement`、剩 `remaining`，补全和聊天不限量。 */
+const copilotUsage = (
+  entitlement: number,
+  remaining: number,
+): CopilotUsageResponse => {
+  const unlimited = {
+    entitlement: 0,
+    remaining: 0,
+    percent_remaining: 100,
+    unlimited: true,
+  };
+  return {
+    copilot_plan: "individual",
+    access_type_sku: "monthly_subscriber_quota",
+    quota_reset_date: "2026-12-01",
+    quota_snapshots: {
+      chat: unlimited,
+      completions: unlimited,
+      premium_interactions: {
+        entitlement,
+        remaining,
+        percent_remaining: 0,
+        unlimited: false,
+      },
+    },
+  };
+};
 
 function mountBridge(): QueryClient {
   const client = createTestQueryClient();
@@ -59,13 +89,9 @@ describe("useUsageCacheBridge", () => {
       data,
     });
     expect(client.getQueryData(subscriptionKeys.quota("claude"))).toEqual(data);
-
-    // 旧形状的通知只带应用
-    const legacy = quota({ tool: "codex", queriedAt: 2 });
-    emit({ kind: "subscription", appType: "codex", data: legacy });
-    expect(client.getQueryData(subscriptionKeys.quota("codex"))).toEqual(
-      legacy,
-    );
+    expect(
+      client.getQueryData(subscriptionKeys.quota("codex")),
+    ).toBeUndefined();
   });
 
   it.each([
@@ -156,10 +182,9 @@ describe("useUsageCacheBridge", () => {
       data,
     );
 
-    // Copilot 账号的额度按账号存，界面按卡片缓存：通知里带着是替哪张卡查的
+    // 脚本查询命令替按账号存的卡查完，单独通知按卡片缓存的那份（不带仓库键）
     emit({
       kind: "script",
-      key: { kind: "account", service: "copilot", accountId: "gh-1" },
       appType: "codex",
       providerId: "copilot-card",
       data,
@@ -169,14 +194,84 @@ describe("useUsageCacheBridge", () => {
     ).toEqual(data);
   });
 
+  // Copilot 账号键下是 GitHub 的原始用量：桥把它转成 useCopilotQuota 的那种结果，写进
+  // 卡片和授权中心账号行共用的那条查询缓存。托盘查到的卡片立刻看得到
+  it("syncs a Copilot account's raw usage to the query useCopilotQuota reads", () => {
+    const client = mountBridge();
+    const account = { kind: "account", service: "copilot", accountId: "gh-1" };
+    emit({
+      kind: "copilot",
+      key: account,
+      appType: "claude",
+      providerId: "copilot-card",
+      data: { usage: copilotUsage(300, 180), error: null, queriedAt: 42 },
+    });
+    const expected = copilotQuotaFromUsage(copilotUsage(300, 180), 42);
+    expect(client.getQueryData(copilotQuotaKey("gh-1"))).toEqual(expected);
+    expect(expected.tiers).toEqual([
+      expect.objectContaining({
+        name: "premium",
+        utilization: 40,
+        remaining: 180,
+        entitlement: 300,
+      }),
+    ]);
+    // 不是默认账号：跟着默认账号走的卡用的那条不动；也不写按卡片缓存的脚本结果
+    expect(client.getQueryData(copilotQuotaKey(null))).toBeUndefined();
+    expect(
+      client.getQueryData(usageKeys.script("copilot-card", "claude")),
+    ).toBeUndefined();
+  });
+
+  it("also updates the default Copilot query when the account is the default one", () => {
+    const client = mountBridge();
+    client.setQueryData(managedAuthStatusQueryKey("github_copilot"), {
+      default_account_id: "gh-1",
+      accounts: [],
+    });
+    emit({
+      kind: "copilot",
+      key: { kind: "account", service: "copilot", accountId: "gh-1" },
+      data: { usage: copilotUsage(300, 30), error: null, queriedAt: 7 },
+    });
+    const expected = copilotQuotaFromUsage(copilotUsage(300, 30), 7);
+    expect(client.getQueryData(copilotQuotaKey("gh-1"))).toEqual(expected);
+    expect(client.getQueryData(copilotQuotaKey(null))).toEqual(expected);
+  });
+
+  // 没查到的通知不写：查询命令对没查到一律报错、界面留着上一次查到的，托盘那边查失败时
+  // 卡片也一样留着
+  it("keeps the cached Copilot quota when the notification carries a failure", () => {
+    const client = mountBridge();
+    const cached = copilotQuotaFromUsage(copilotUsage(300, 180), 1);
+    client.setQueryData(copilotQuotaKey("gh-1"), cached);
+    emit({
+      kind: "copilot",
+      key: { kind: "account", service: "copilot", accountId: "gh-1" },
+      data: {
+        usage: null,
+        failureKind: "loginExpired",
+        error: "token rejected",
+        queriedAt: null,
+      },
+    });
+    expect(client.getQueryData(copilotQuotaKey("gh-1"))).toEqual(cached);
+  });
+
   it("ignores results it has no query for", () => {
     const client = mountBridge();
     emit({
       kind: "script",
-      key: { kind: "account", service: "copilot", accountId: "gh-1" },
+      key: { kind: "provider", app: "claude", providerId: "relay" },
       appType: null,
       providerId: null,
       data: { success: true },
+    });
+    // 按供应商存的键下不会有 Copilot 的原始用量
+    emit({
+      kind: "copilot",
+      key: { kind: "provider", app: "claude", providerId: "relay" },
+      data: { usage: copilotUsage(300, 180), error: null, queriedAt: 1 },
     });
     emit({
       kind: "codebuddy",

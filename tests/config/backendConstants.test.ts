@@ -34,6 +34,7 @@ import {
   QUOTA_DISPLAY_KINDS,
   QUOTA_SHAPES,
 } from "@/lib/api/subscription";
+import { KEEP_LAST_GOOD_MS } from "@/lib/query/queries";
 import { QUOTA_FAILURE_KINDS } from "@/types/subscription";
 import backend from "./backendConstants.json";
 
@@ -92,6 +93,10 @@ describe("frontend copies of backend constants", () => {
 
   it("warns about quota at the same percentage as the tray", () => {
     expect(WARN_BELOW_PERCENT).toBe(backend.quotaWarnBelowPercent);
+  });
+
+  it("keeps the last good quota as long as the backend store does", () => {
+    expect(KEEP_LAST_GOOD_MS).toBe(backend.quotaKeepLastGoodMs);
   });
 
   it("displays both Kimi monthly tiers emitted by the backend", () => {

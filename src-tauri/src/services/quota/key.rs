@@ -82,7 +82,7 @@ impl QuotaSourceKey {
         }
     }
 
-    /// 这个键下存的原始结果是哪种形状。Copilot 账号的额度经脚本查询路径取，是脚本结果。
+    /// 这个键下存的原始结果是哪种形状。
     pub fn shape(&self) -> QuotaShape {
         match self {
             Self::ClientLogin { .. } => QuotaShape::Subscription,
@@ -92,7 +92,7 @@ impl QuotaSourceKey {
                 | QuotaAccountService::Xai
                 | QuotaAccountService::Agy
                 | QuotaAccountService::Kimi => QuotaShape::Subscription,
-                QuotaAccountService::Copilot => QuotaShape::Script,
+                QuotaAccountService::Copilot => QuotaShape::Copilot,
                 QuotaAccountService::Codebuddy => QuotaShape::Codebuddy,
                 QuotaAccountService::Workbuddy => QuotaShape::Workbuddy,
             },

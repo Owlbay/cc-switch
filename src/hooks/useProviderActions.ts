@@ -26,6 +26,7 @@ import {
   useSwitchProviderMutation,
 } from "@/lib/query";
 import { usageKeys } from "@/lib/query/usage";
+import { subscriptionKeys } from "@/lib/query/subscription";
 import { routeSwitchNotification } from "@/utils/routeSwitchNotification";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { openclawKeys } from "@/hooks/useOpenClaw";
@@ -356,7 +357,7 @@ export function useProviderActions(
           queryKey: usageKeys.script(provider.id, activeApp),
         });
         await queryClient.invalidateQueries({
-          queryKey: ["subscription", "quota", activeApp],
+          queryKey: subscriptionKeys.quota(activeApp),
         });
         toast.success(
           t("provider.usageSaved", {

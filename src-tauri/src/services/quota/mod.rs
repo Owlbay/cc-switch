@@ -17,6 +17,7 @@
 //! “这张卡的额度属于谁”也只在这里解析（[`resolve`]）：托盘、脚本查询的写仓库处、供应商卡片
 //! 用的是同一份结果，`tests::quota_source_is_resolved_only_here` 守着这条边界。
 
+mod copilot;
 mod failure;
 mod fetch;
 mod forget;
@@ -25,13 +26,21 @@ mod refresh;
 mod source;
 mod store;
 
+#[cfg(test)]
+pub(crate) use copilot::tests::usage as copilot_usage_fixture;
+pub use copilot::{CopilotQuota, COPILOT_UNIT_PREMIUM};
+#[cfg(test)]
+pub(crate) use failure::KEEP_LAST_GOOD_MS;
 pub use failure::{classify, QuotaFailureKind, QuotaFetchError};
+pub(crate) use fetch::fetch_copilot;
 pub use forget::{forget_account, forget_client_login, forget_service_accounts, forget_unused};
 pub use key::{QuotaAccountService, QuotaSourceKey};
 pub use refresh::{
-    read, refresh, refresh_interactive, tray_max_age, QuotaRequest, QuotaTrigger,
+    read, refresh, refresh_interactive, tray_max_age, QuotaRequest, QuotaTrigger, Refreshed,
     TRAY_HOVER_MAX_AGE,
 };
+#[cfg(test)]
+pub(crate) use source::is_official_card;
 pub use source::{resolve, QuotaDisplay, QuotaRuntime, QuotaSource, QuotaSourceSummary};
 #[cfg(test)]
 pub use store::QuotaShape;
@@ -54,6 +63,8 @@ mod tests {
     const QUOTA_VALUES: &[&str] = &[
         "SubscriptionQuota>",
         "UsageResult>",
+        "CopilotQuota>",
+        "CopilotUsageResponse>",
         "QuotaEntry>",
         "QuotaRaw>",
         "CodebuddyQuota>",
@@ -434,18 +445,12 @@ mod tests {
         "kimi_oauth_quota",
         "codebuddy_account_quota",
         "workbuddy_account_quota",
+        "copilot_get_usage",
+        "copilot_get_usage_for_account",
         "queryProviderUsage",
     ];
     /// 名字里带 quota / usage / balance、但不经刷新入口的命令，各有原因。
     const NOT_THROUGH_REFRESH: &[(&str, &str)] = &[
-        (
-            "copilot_get_usage",
-            "Copilot 卡片额度（三项额度各带次数）还没并入仓库，只靠前端的 useQuotaQuery 把关",
-        ),
-        (
-            "copilot_get_usage_for_account",
-            "同 copilot_get_usage，按账号查",
-        ),
         (
             "agy_account_last_quota",
             "只读仓库和账号表里存下的上一次结果，不取数",

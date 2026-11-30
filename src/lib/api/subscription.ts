@@ -39,11 +39,17 @@ export type QuotaAccountService = (typeof QUOTA_ACCOUNT_SERVICES)[number];
  * 为 null 表示没绑，跟授权中心的默认账号。
  */
 export type QuotaDisplay =
-  | { kind: "copilotCli" }
+  | {
+      kind: "copilotCli";
+      /** 要查的号：卡上绑的，没绑时是 Copilot CLI 当前登录在授权中心里对应的号；定不出为 null */
+      accountId: string | null;
+      /** 定不出账号时 Copilot CLI 当前登录的用户名（这个号不在授权中心）；CLI 没登录为 null */
+      cliLogin: string | null;
+    }
   | { kind: "copilot"; accountId: string | null }
   | { kind: "codexAccount"; accountId: string | null }
   | { kind: "xaiAccount"; accountId: string | null }
-  | { kind: "workbuddy" }
+  | { kind: "workbuddy"; accountId: string | null }
   | { kind: "codebuddy"; accountId: string | null }
   | { kind: "kimi"; accountId: string }
   | { kind: "claudeAccount"; accountId: string }
@@ -75,6 +81,7 @@ export const QUOTA_DISPLAY_KINDS = Object.keys(
 export const QUOTA_SHAPES = [
   "subscription",
   "script",
+  "copilot",
   "codebuddy",
   "workbuddy",
 ] as const;
@@ -86,8 +93,8 @@ export interface ProviderQuotaSource {
   /** 快照在后端仓库里的键；额度属于授权中心的账号、但还定不出是哪个号时为 null */
   key: QuotaSourceKey | null;
   display: QuotaDisplay;
-  /** 额度查询的自动查询间隔（分钟）；null 表示用各查询自己的默认 */
-  autoQueryMinutes: number | null;
+  /** 额度区定时重查的间隔（分钟），后端对每种卡都给出具体数值；0 表示不定时重查 */
+  autoQueryMinutes: number;
 }
 
 /** 一个应用下 `providerId → 额度来源`；null 表示这张卡不查额度。 */

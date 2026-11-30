@@ -195,15 +195,6 @@ describe("useQuotaSourceSync", () => {
     await waitFor(() => expect(invalidated()).toEqual([true, true]));
   });
 
-  it("re-resolves when the Copilot CLI signs in as another account", async () => {
-    const { client, invalidated } = setup();
-    const cliKey = ["copilot", "cli-signed-in-account"];
-    client.setQueryData(cliKey, { login: "octo", accountId: "1" });
-    expect(invalidated()).toEqual([false, false]);
-    client.setQueryData(cliKey, { login: "hubot", accountId: "2" });
-    await waitFor(() => expect(invalidated()).toEqual([true, true]));
-  });
-
   it("ignores queries that have nothing to do with accounts", () => {
     const { client, invalidated } = setup();
     client.setQueryData(["settings"], { a: 1 });

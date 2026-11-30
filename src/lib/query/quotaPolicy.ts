@@ -20,6 +20,40 @@ import { useSettingsQuery } from "./queries";
 /** 一次额度查询是谁发起的（同后端 `QuotaTrigger`）。 */
 export type QuotaTrigger = "auto" | "manual";
 
+/**
+ * 不定时重查的额度查询，缓存多久算旧。授权中心的账号行就是这种：不轮询，打开页面时缓存比
+ * 这旧才重查一次。定时重查的卡片额度用它自己的间隔（后端随额度来源下发的
+ * `autoQueryMinutes`），不看这个值。
+ */
+export const QUOTA_STALE_AFTER_MS = 5 * 60 * 1000;
+
+/**
+ * 按 `minutes` 分钟定时重查（至少 1 分钟），后台和窗口聚焦时也重取；`autoQuery` 没开或间隔
+ * 为 0 时都不重取。间隔由后端随额度来源下发，这里不设默认。「只手动查询额度」开着时
+ * {@link useQuotaQuery} 会把这些都关掉。
+ */
+export function autoRefetchOptions(
+  autoQuery: boolean,
+  minutes: number,
+): {
+  refetchInterval: number | false;
+  refetchIntervalInBackground: boolean;
+  refetchOnWindowFocus: boolean;
+} {
+  const refetchInterval =
+    autoQuery && minutes > 0 ? Math.max(minutes, 1) * 60 * 1000 : false;
+  return {
+    refetchInterval,
+    refetchIntervalInBackground: Boolean(refetchInterval),
+    refetchOnWindowFocus: Boolean(refetchInterval),
+  };
+}
+
+/** 定时重查的查询缓存多久算旧：就是它的间隔；不定时重查的用 {@link QUOTA_STALE_AFTER_MS}。 */
+export function staleAfterMs(minutes: number): number {
+  return minutes > 0 ? Math.max(minutes, 1) * 60 * 1000 : QUOTA_STALE_AFTER_MS;
+}
+
 export interface QuotaPolicy {
   /**
    * 额度 hook 能不能自己发请求（挂载、定时、窗口聚焦、网络恢复）。设置还没读到时也先不发：

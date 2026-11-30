@@ -21,10 +21,14 @@ import {
   managedAuthStatusQueryKey,
 } from "./managedAuth";
 import { resolveDisplayUsage, type LastGoodSnapshot } from "./queries";
-import { useQuotaQuery, type QuotaQueryResult } from "./quotaPolicy";
+import {
+  autoRefetchOptions,
+  QUOTA_STALE_AFTER_MS,
+  staleAfterMs,
+  useQuotaQuery,
+  type QuotaQueryResult,
+} from "./quotaPolicy";
 import { extractErrorMessage } from "@/utils/errorUtils";
-
-const REFETCH_INTERVAL = 5 * 60 * 1000; // 5 minutes
 
 export const subscriptionKeys = {
   all: ["subscription"] as const,
@@ -209,41 +213,21 @@ function useQuotaKeepLastGood(
 }
 
 /**
- * 开了自动查询时按 `minutes` 分钟轮询（至少 1 分钟），后台和窗口聚焦时也重取；没开或间隔为 0 时都不重取。
- * 「只手动查询额度」开着时 `useQuotaQuery` 会把这些都关掉。
+ * 客户端自己的登录的订阅额度。`autoQueryIntervalMinutes` 是后端随额度来源下发的定时重查
+ * 间隔（0 表示不定时重查）。
  */
-function autoRefetch(
-  autoQuery: boolean,
-  minutes: number,
-): {
-  refetchInterval: number | false;
-  refetchIntervalInBackground: boolean;
-  refetchOnWindowFocus: boolean;
-} {
-  const refetchInterval =
-    autoQuery && minutes > 0 ? Math.max(minutes, 1) * 60 * 1000 : false;
-  return {
-    refetchInterval,
-    refetchIntervalInBackground: Boolean(refetchInterval),
-    refetchOnWindowFocus: Boolean(refetchInterval),
-  };
-}
-
 export function useSubscriptionQuota(
   appId: AppId,
   enabled: boolean,
-  autoQuery = false,
-  autoQueryIntervalMinutes = 5,
+  autoQuery: boolean,
+  autoQueryIntervalMinutes: number,
 ) {
   const query = useQuotaQuery({
     queryKey: subscriptionKeys.quota(appId),
     queryFn: (trigger) => subscriptionApi.getQuota(appId, trigger),
     enabled: enabled && appHas(appId, "officialSubscription"),
-    ...autoRefetch(autoQuery, autoQueryIntervalMinutes),
-    staleTime:
-      autoQueryIntervalMinutes > 0
-        ? Math.max(autoQueryIntervalMinutes, 1) * 60 * 1000
-        : REFETCH_INTERVAL,
+    ...autoRefetchOptions(autoQuery, autoQueryIntervalMinutes),
+    staleTime: staleAfterMs(autoQueryIntervalMinutes),
     retry: 1,
   });
 
@@ -252,8 +236,12 @@ export function useSubscriptionQuota(
 
 export interface UseCodexOauthQuotaOptions {
   enabled?: boolean;
-  /** 是否启用自动轮询与窗口 focus 重取 */
+  /** 是否定时重查、窗口聚焦时重取 */
   autoQuery?: boolean;
+  /**
+   * 定时重查的间隔（分钟），后端随额度来源下发（`autoQueryMinutes`）；0 表示不定时重查。
+   * 授权中心的账号行不给：不轮询，缓存旧了才在打开时查（见 `QUOTA_STALE_AFTER_MS`）。
+   */
   autoQueryIntervalMinutes?: number;
 }
 
@@ -270,18 +258,15 @@ export function useCodexOauthQuotaByAccountId(
   const {
     enabled = true,
     autoQuery = false,
-    autoQueryIntervalMinutes = 5,
+    autoQueryIntervalMinutes = 0,
   } = options;
   const query = useQuotaQuery({
     queryKey: ["codex_oauth", "quota", accountId ?? "default"],
     queryFn: (trigger) =>
       subscriptionApi.getCodexOauthQuota(accountId, trigger),
     enabled,
-    ...autoRefetch(autoQuery, autoQueryIntervalMinutes),
-    staleTime:
-      autoQueryIntervalMinutes > 0
-        ? Math.max(autoQueryIntervalMinutes, 1) * 60 * 1000
-        : REFETCH_INTERVAL,
+    ...autoRefetchOptions(autoQuery, autoQueryIntervalMinutes),
+    staleTime: staleAfterMs(autoQueryIntervalMinutes),
     retry: 1,
   });
 
@@ -300,17 +285,14 @@ export function useXaiOauthQuotaByAccountId(
   const {
     enabled = true,
     autoQuery = false,
-    autoQueryIntervalMinutes = 5,
+    autoQueryIntervalMinutes = 0,
   } = options;
   const query = useQuotaQuery({
     queryKey: ["xai_oauth", "quota", accountId ?? "default"],
     queryFn: (trigger) => subscriptionApi.getXaiOauthQuota(accountId, trigger),
     enabled,
-    ...autoRefetch(autoQuery, autoQueryIntervalMinutes),
-    staleTime:
-      autoQueryIntervalMinutes > 0
-        ? Math.max(autoQueryIntervalMinutes, 1) * 60 * 1000
-        : REFETCH_INTERVAL,
+    ...autoRefetchOptions(autoQuery, autoQueryIntervalMinutes),
+    staleTime: staleAfterMs(autoQueryIntervalMinutes),
     retry: 1,
   });
 
@@ -329,19 +311,19 @@ export function useAgyAccountQuota(
   const {
     enabled = true,
     autoQuery = false,
-    autoQueryIntervalMinutes = 5,
+    autoQueryIntervalMinutes = 0,
   } = options;
   const query = useQuotaQuery({
     queryKey: ["agy_oauth", "quota", accountId],
     queryFn: (trigger) =>
       subscriptionApi.getAgyAccountQuota(accountId, trigger),
     enabled,
-    ...autoRefetch(autoQuery, autoQueryIntervalMinutes),
+    ...autoRefetchOptions(autoQuery, autoQueryIntervalMinutes),
     // 缓存里如果是之前作为非当前号拿到的 not_found，成为当前号重新挂载时立刻重查，不等 5 分钟。
     staleTime: (current) =>
       current.state.data?.credentialStatus === "not_found"
         ? 0
-        : REFETCH_INTERVAL,
+        : QUOTA_STALE_AFTER_MS,
     // 每次查都要冷启动一次 agy（~7–10s，超时 30s），失败/超时不自动重试以免翻倍耗时
     retry: false,
   });
@@ -375,14 +357,14 @@ export function useKimiAccountQuota(
   const {
     enabled = true,
     autoQuery = false,
-    autoQueryIntervalMinutes = 5,
+    autoQueryIntervalMinutes = 0,
   } = options;
   const query = useQuotaQuery({
     queryKey: ["kimi_oauth", "quota", accountId],
     queryFn: (trigger) => kimiOAuthApi.quota(accountId, trigger),
     enabled,
-    ...autoRefetch(autoQuery, autoQueryIntervalMinutes),
-    staleTime: REFETCH_INTERVAL,
+    ...autoRefetchOptions(autoQuery, autoQueryIntervalMinutes),
+    staleTime: QUOTA_STALE_AFTER_MS,
     retry: 1,
   });
 
@@ -409,7 +391,7 @@ export function useCodebuddyAccountQuota(
       authApi.codebuddyAccountQuota(accountId!, lang, trigger),
     // 卡上绑的号已不在授权中心或要重新登录时传 null：不查
     enabled: Boolean(accountId),
-    staleTime: REFETCH_INTERVAL,
+    staleTime: QUOTA_STALE_AFTER_MS,
     refetchOnWindowFocus: false,
     retry: 1,
   });
@@ -427,7 +409,7 @@ export function useClaudeAccountQuota(
   const {
     enabled = true,
     autoQuery = false,
-    autoQueryIntervalMinutes = 5,
+    autoQueryIntervalMinutes = 0,
   } = options;
   const queryClient = useQueryClient();
   const query = useQuotaQuery<ClaudeAccountQuota>({
@@ -441,8 +423,8 @@ export function useClaudeAccountQuota(
       return quota;
     },
     enabled,
-    ...autoRefetch(autoQuery, autoQueryIntervalMinutes),
-    staleTime: REFETCH_INTERVAL,
+    ...autoRefetchOptions(autoQuery, autoQueryIntervalMinutes),
+    staleTime: QUOTA_STALE_AFTER_MS,
     retry: 1,
   });
 

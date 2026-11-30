@@ -319,7 +319,7 @@ describe("manual-only official quota (#8990)", () => {
   it("gates WorkBuddy account quota queries behind the manual-only policy", async () => {
     mocks.getSettings.mockResolvedValue({ officialQuotaManualOnly: true });
     const { result } = renderHook(
-      () => useWorkBuddyAccountQuota("wb-1", { autoRefresh: true }),
+      () => useWorkBuddyAccountQuota("wb-1", { autoRefreshMinutes: 5 }),
       { wrapper: wrapperFor(newClient()) },
     );
     await waitFor(() => expect(result.current.manualIdle).toBe(true));

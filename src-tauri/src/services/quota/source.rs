@@ -9,17 +9,17 @@ use serde::Serialize;
 use super::key::{QuotaAccountService, QuotaSourceKey};
 use super::refresh::QuotaRequest;
 use crate::app_config::AppType;
+use crate::provider::usage_template::{
+    GITHUB_COPILOT as TEMPLATE_GITHUB_COPILOT,
+    OFFICIAL_SUBSCRIPTION as TEMPLATE_OFFICIAL_SUBSCRIPTION, TOKEN_PLAN as TEMPLATE_TOKEN_PLAN,
+};
 use crate::provider::{Provider, UsageScript};
 use crate::provider_kind::ProviderKind;
 
-const TEMPLATE_GITHUB_COPILOT: &str = "github_copilot";
-const TEMPLATE_OFFICIAL_SUBSCRIPTION: &str = "official_subscription";
-const TEMPLATE_TOKEN_PLAN: &str = "token_plan";
-
-/// 绑了账号的官方卡（Codex、Claude、Grok）没存间隔时的自动查询间隔（分钟）。
-const BOUND_ACCOUNT_QUERY_MINUTES: u64 = 5;
-/// Copilot 反代卡没有用量查询配置（入口已隐藏）：托盘面板照卡片额度的 5 分钟间隔补查。
-const COPILOT_QUERY_MINUTES: u64 = 5;
+/// 默认查额度、卡上又没存间隔的卡多久自动查一次（分钟）：绑了账号的官方卡（Codex、
+/// Claude、Grok），以及没有用量开关、恒查的那几种（Copilot、Codex OAuth、xAI OAuth、
+/// Kimi、WorkBuddy）。
+const DEFAULT_AUTO_QUERY_MINUTES: u64 = 5;
 
 /// 解析要用到的运行时状态：各授权中心的默认账号、Copilot CLI 当前登录、平台能不能切 agy 的号。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +29,8 @@ pub struct QuotaRuntime {
     pub xai_default_account: Option<String>,
     /// Copilot CLI 当前登录在授权中心里对应的账号；没登录或授权中心里没有这个号时为 `None`
     pub copilot_cli_account: Option<String>,
+    /// Copilot CLI 当前登录的 GitHub 用户名；CLI 没登录为 `None`
+    pub copilot_cli_login: Option<String>,
     /// 能不能切 agy 的全局登录；不能切的平台不按账号查 Antigravity 额度
     pub agy_can_switch: bool,
 }
@@ -41,6 +43,7 @@ impl Default for QuotaRuntime {
             copilot_default_account: None,
             xai_default_account: None,
             copilot_cli_account: None,
+            copilot_cli_login: None,
             agy_can_switch: crate::services::agy_account::keychain::supported(),
         }
     }
@@ -56,13 +59,15 @@ impl QuotaRuntime {
     pub fn load_from(data_dir: &std::path::Path) -> Self {
         use crate::proxy::providers::{codex_oauth_auth, copilot_auth, xai_oauth_auth};
 
+        let cli_login = crate::commands::copilot_cli_login();
         Self {
             codex_default_account: codex_oauth_auth::labels_on_disk(data_dir).1,
             copilot_default_account: copilot_auth::labels_on_disk(data_dir).1,
             xai_default_account: xai_oauth_auth::labels_on_disk(data_dir).1,
-            copilot_cli_account: crate::commands::copilot_cli_login().and_then(
-                |(login, domain)| copilot_auth::account_id_on_disk(data_dir, &login, &domain),
-            ),
+            copilot_cli_account: cli_login.as_ref().and_then(|(login, domain)| {
+                copilot_auth::account_id_on_disk(data_dir, login, domain)
+            }),
+            copilot_cli_login: cli_login.map(|(login, _)| login),
             ..Self::default()
         }
     }
@@ -77,16 +82,21 @@ impl QuotaRuntime {
     rename_all_fields = "camelCase"
 )]
 pub enum QuotaDisplay {
-    /// GitHub Copilot CLI 官方卡：没绑账号时跟着 Copilot CLI 当前登录
-    CopilotCli,
+    /// GitHub Copilot CLI 官方卡。`account_id` 是要查的号：卡上绑的，没绑时是 Copilot CLI
+    /// 当前登录在授权中心里对应的号。定不出账号（`None`）时界面说明原因：`cli_login` 是
+    /// CLI 当前登录的用户名（这个号不在授权中心），CLI 没登录时也为 `None`
+    CopilotCli {
+        account_id: Option<String>,
+        cli_login: Option<String>,
+    },
     /// Copilot 反代卡
     Copilot { account_id: Option<String> },
     /// 授权中心的 ChatGPT 账号（绑了账号的 Codex 官方卡、Codex OAuth 卡）
     CodexAccount { account_id: Option<String> },
     /// 授权中心的 xAI 账号（绑了账号的 Grok 官方卡、xAI OAuth 卡）
     XaiAccount { account_id: Option<String> },
-    /// WorkBuddy 官方登录卡
-    Workbuddy,
+    /// WorkBuddy 官方登录卡，`account_id` 是卡上绑定的账号
+    Workbuddy { account_id: Option<String> },
     /// CodeBuddy 官方登录卡
     Codebuddy { account_id: Option<String> },
     /// Kimi 官方账号卡：账号 id 就是供应商 id
@@ -109,9 +119,9 @@ pub struct QuotaSource {
     /// （不编造账号 id），这时仓库里没有它的快照。
     pub key: Option<QuotaSourceKey>,
     pub display: QuotaDisplay,
-    /// 传给展示组件的自动查询间隔（分钟，0 表示不自动查）；`None` 表示这一类没有可配置的
-    /// 间隔，用组件自己的默认。
-    pub auto_query_minutes: Option<u64>,
+    /// 展示组件定时重查的间隔（分钟），每种卡都给出具体数值，界面不另设默认；0 表示不
+    /// 定时重查。
+    pub auto_query_minutes: u64,
     /// 卡上用量配置里存的间隔，托盘面板补查脚本额度时用
     #[serde(skip)]
     configured_minutes: Option<u64>,
@@ -206,10 +216,11 @@ impl QuotaSource {
         }
     }
 
-    /// 托盘面板替不在用的卡补查额度的间隔（分钟）：只有经脚本查询取数的来源才补查，
-    /// 其余返回 `None`；0 表示这张卡关了自动查询。
+    /// 托盘面板替不在用的卡补查额度的间隔（分钟）：只补查按供应商存的来源（余额、套餐、
+    /// 脚本）和 Copilot 账号，其余返回 `None`；0 表示这张卡关了自动查询。卡上存了间隔的
+    /// 按存的；Copilot 反代卡没有用量配置（入口已隐藏），照卡片自己的间隔。
     pub fn panel_refresh_minutes(&self) -> Option<u64> {
-        let via_script_query = matches!(
+        let refreshed_by_panel = matches!(
             self.key,
             Some(QuotaSourceKey::Provider { .. })
                 | Some(QuotaSourceKey::Account {
@@ -217,13 +228,12 @@ impl QuotaSource {
                     ..
                 })
         );
-        if !via_script_query {
+        if !refreshed_by_panel {
             return None;
         }
-        let fallback = if matches!(self.display, QuotaDisplay::Copilot { .. }) {
-            COPILOT_QUERY_MINUTES
-        } else {
-            0
+        let fallback = match self.display {
+            QuotaDisplay::Copilot { .. } => self.auto_query_minutes,
+            _ => 0,
         };
         Some(self.configured_minutes.unwrap_or(fallback))
     }
@@ -262,7 +272,7 @@ fn blank(settings: &serde_json::Value, pointer: &str) -> bool {
 /// 官方卡：直连官方、用客户端自己的登录或授权中心的官方账号，没有自定义地址 / API Key。
 /// 这里是供应商卡片的口径（卡片据此决定显示官方额度还是脚本额度），和各应用切换时用的
 /// `*_direct::is_official` 不完全相同。
-fn is_official_card(app: &AppType, provider: &Provider) -> bool {
+pub(crate) fn is_official_card(app: &AppType, provider: &Provider) -> bool {
     let settings = &provider.settings_config;
     if *app == AppType::Kimi {
         return crate::kimi_config::is_official_provider(settings);
@@ -369,10 +379,17 @@ pub fn resolve(app: &AppType, provider: &Provider, runtime: &QuotaRuntime) -> Op
         let bound = bound_account(provider, "github_copilot");
         if enabled.unwrap_or(bound.is_some()) {
             let account = bound.or_else(|| runtime.copilot_cli_account.clone());
+            let cli_login = account
+                .is_none()
+                .then(|| runtime.copilot_cli_login.clone())
+                .flatten();
             return source(
-                account_key(QuotaAccountService::Copilot, account),
-                QuotaDisplay::CopilotCli,
-                None,
+                account_key(QuotaAccountService::Copilot, account.clone()),
+                QuotaDisplay::CopilotCli {
+                    account_id: account,
+                    cli_login,
+                },
+                DEFAULT_AUTO_QUERY_MINUTES,
             );
         }
     }
@@ -391,7 +408,7 @@ pub fn resolve(app: &AppType, provider: &Provider, runtime: &QuotaRuntime) -> Op
             QuotaDisplay::Copilot {
                 account_id: bound_account_raw(provider, "github_copilot"),
             },
-            None,
+            DEFAULT_AUTO_QUERY_MINUTES,
         );
     }
 
@@ -405,7 +422,7 @@ pub fn resolve(app: &AppType, provider: &Provider, runtime: &QuotaRuntime) -> Op
     // 绑了账号的官方卡默认查额度，直到用户明确关掉（含没存过开关的旧卡）
     let usage_enabled = enabled
         .unwrap_or(codex_managed.is_some() || claude_bound.is_some() || grok_bound.is_some());
-    let bound_minutes = Some(configured_minutes.unwrap_or(BOUND_ACCOUNT_QUERY_MINUTES));
+    let bound_minutes = configured_minutes.unwrap_or(DEFAULT_AUTO_QUERY_MINUTES);
 
     // ChatGPT 账号：Codex 下只认绑了账号的官方卡（没绑的是 Codex CLI 自己的登录），
     // 其它应用下认 Codex OAuth 卡
@@ -425,7 +442,12 @@ pub fn resolve(app: &AppType, provider: &Provider, runtime: &QuotaRuntime) -> Op
             QuotaDisplay::CodexAccount {
                 account_id: bound_account_raw(provider, "codex_oauth"),
             },
-            codex_managed.is_some().then_some(bound_minutes).flatten(),
+            // Codex OAuth 卡没有用量配置入口，不读卡上存的间隔
+            if codex_managed.is_some() {
+                bound_minutes
+            } else {
+                DEFAULT_AUTO_QUERY_MINUTES
+            },
         );
     }
 
@@ -441,18 +463,23 @@ pub fn resolve(app: &AppType, provider: &Provider, runtime: &QuotaRuntime) -> Op
             QuotaDisplay::XaiAccount {
                 account_id: bound_account_raw(provider, "xai_oauth"),
             },
-            grok_bound.is_some().then_some(bound_minutes).flatten(),
+            // xAI OAuth 卡没有用量配置入口，不读卡上存的间隔
+            if grok_bound.is_some() {
+                bound_minutes
+            } else {
+                DEFAULT_AUTO_QUERY_MINUTES
+            },
         );
     }
 
     if *app == AppType::WorkBuddy && provider.has_official_category() {
+        let account = bound_account(provider, "workbuddy_account");
         return source(
-            account_key(
-                QuotaAccountService::Workbuddy,
-                bound_account(provider, "workbuddy_account"),
-            ),
-            QuotaDisplay::Workbuddy,
-            None,
+            account_key(QuotaAccountService::Workbuddy, account.clone()),
+            QuotaDisplay::Workbuddy {
+                account_id: account,
+            },
+            DEFAULT_AUTO_QUERY_MINUTES,
         );
     }
 
@@ -463,7 +490,8 @@ pub fn resolve(app: &AppType, provider: &Provider, runtime: &QuotaRuntime) -> Op
             QuotaDisplay::Codebuddy {
                 account_id: account,
             },
-            None,
+            // 打开时查一次，不定时重查
+            0,
         );
     }
 
@@ -477,7 +505,7 @@ pub fn resolve(app: &AppType, provider: &Provider, runtime: &QuotaRuntime) -> Op
             QuotaDisplay::Kimi {
                 account_id: provider.id.clone(),
             },
-            None,
+            DEFAULT_AUTO_QUERY_MINUTES,
         );
     }
 
@@ -495,7 +523,7 @@ pub fn resolve(app: &AppType, provider: &Provider, runtime: &QuotaRuntime) -> Op
         );
     }
 
-    let minutes = Some(configured_minutes.unwrap_or(0));
+    let minutes = configured_minutes.unwrap_or(0);
     if official {
         // 官方卡只有开了官方订阅额度才查，不跑第三方脚本。Antigravity 官方卡没存过用量配置时
         // 默认查，用户存过（关掉、或换了模板）就按存的来
@@ -560,6 +588,7 @@ mod tests {
             copilot_default_account: Some("gh-default".into()),
             xai_default_account: Some("xai-default".into()),
             copilot_cli_account: Some("gh-cli".into()),
+            copilot_cli_login: Some("octo".into()),
             agy_can_switch: true,
         }
     }
@@ -571,6 +600,7 @@ mod tests {
             copilot_default_account: None,
             xai_default_account: None,
             copilot_cli_account: None,
+            copilot_cli_login: None,
             agy_can_switch: true,
         }
     }
@@ -616,8 +646,8 @@ mod tests {
         Some(text.to_string())
     }
 
-    /// 期望的来源：(仓库键, 展示方式, 传给组件的自动查询间隔)；`None` 表示不查。
-    type Expected = Option<(Option<QuotaSourceKey>, QuotaDisplay, Option<u64>)>;
+    /// 期望的来源：(仓库键, 展示方式, 展示组件定时重查的间隔（分钟）)；`None` 表示不查。
+    type Expected = Option<(Option<QuotaSourceKey>, QuotaDisplay, u64)>;
 
     struct Case {
         name: &'static str,
@@ -665,7 +695,25 @@ mod tests {
     #[test]
     fn copilot_cli_official_card_follows_its_binding_or_the_cli_login() {
         let official = || json!({ "env": { "COPILOT_MODEL": "gpt-5" } });
-        let cli = |key| Some((key, QuotaDisplay::CopilotCli, None));
+        // 定下了账号：展示方式里带着它，和仓库键是同一个号
+        let cli = |key: Option<QuotaSourceKey>| {
+            let account_id = match &key {
+                Some(QuotaSourceKey::Account { account_id, .. }) => Some(account_id.clone()),
+                _ => None,
+            };
+            Some((
+                key,
+                QuotaDisplay::CopilotCli {
+                    account_id,
+                    cli_login: None,
+                },
+                5,
+            ))
+        };
+        let cli_not_in_auth_center = QuotaRuntime {
+            copilot_cli_login: Some("octo".into()),
+            ..signed_out()
+        };
         check(vec![
             case(
                 "绑了账号：默认显示，按绑定的号",
@@ -726,6 +774,35 @@ mod tests {
                 cli(None),
             ),
             case(
+                "没绑账号、打开了，CLI 登着的号不在授权中心：带上用户名，界面据此说明",
+                AppType::Copilot,
+                card(
+                    OFFICIAL,
+                    official(),
+                    json!({ "usage_script": script(true, "custom") }),
+                ),
+                cli_not_in_auth_center.clone(),
+                Some((
+                    None,
+                    QuotaDisplay::CopilotCli {
+                        account_id: None,
+                        cli_login: Some("octo".into()),
+                    },
+                    5,
+                )),
+            ),
+            case(
+                "绑了账号：不管 CLI 登着谁，查绑定的号，不带 CLI 的用户名",
+                AppType::Copilot,
+                card(
+                    OFFICIAL,
+                    official(),
+                    json!({ "authBinding": binding("github_copilot", "gh-1") }),
+                ),
+                cli_not_in_auth_center,
+                cli(account(COPILOT, "gh-1")),
+            ),
+            case(
                 "自带模型卡不是官方卡：按脚本",
                 AppType::Copilot,
                 card(
@@ -737,7 +814,7 @@ mod tests {
                 Some((
                     provider_key(AppType::Copilot),
                     QuotaDisplay::Script { multi_plan: true },
-                    Some(0),
+                    0,
                 )),
             ),
             case(
@@ -769,7 +846,7 @@ mod tests {
                     json!({ "providerType": "github_copilot", "authBinding": binding("github_copilot", "gh-1") }),
                 ),
                 signed_in(),
-                Some((account(COPILOT, "gh-1"), copilot(Some("gh-1")), None)),
+                Some((account(COPILOT, "gh-1"), copilot(Some("gh-1")), 5)),
             ),
             case(
                 "没绑账号：授权中心的默认账号",
@@ -780,7 +857,7 @@ mod tests {
                     json!({ "providerType": "github_copilot" }),
                 ),
                 signed_in(),
-                Some((account(COPILOT, "gh-default"), copilot(None), None)),
+                Some((account(COPILOT, "gh-default"), copilot(None), 5)),
             ),
             case(
                 "只有用量模板是 github_copilot 的卡也算",
@@ -791,7 +868,7 @@ mod tests {
                     json!({ "usage_script": script(false, TEMPLATE_GITHUB_COPILOT) }),
                 ),
                 signed_in(),
-                Some((account(COPILOT, "gh-default"), copilot(None), None)),
+                Some((account(COPILOT, "gh-default"), copilot(None), 5)),
             ),
             case(
                 "一个 GitHub 账号都没有：不编 id，结果按供应商存",
@@ -802,7 +879,7 @@ mod tests {
                     json!({ "providerType": "github_copilot" }),
                 ),
                 signed_out(),
-                Some((provider_key(AppType::Claude), copilot(None), None)),
+                Some((provider_key(AppType::Claude), copilot(None), 5)),
             ),
             case(
                 "只有旧 URL、没写 providerType 的卡：卡片不当 Copilot 卡，没开脚本就不查",
@@ -838,7 +915,7 @@ mod tests {
                 AppType::Codex,
                 bound(Value::Null),
                 signed_in(),
-                Some((account(CODEX, "acct-1"), codex(Some(" acct-1 ")), Some(5))),
+                Some((account(CODEX, "acct-1"), codex(Some(" acct-1 ")), 5)),
             ),
             case(
                 "用卡上存的间隔",
@@ -847,7 +924,7 @@ mod tests {
                     json!({ "enabled": true, "language": "javascript", "code": "", "autoQueryInterval": 15 }),
                 ),
                 signed_in(),
-                Some((account(CODEX, "acct-1"), codex(Some(" acct-1 ")), Some(15))),
+                Some((account(CODEX, "acct-1"), codex(Some(" acct-1 ")), 15)),
             ),
             case(
                 "明确关掉就不查",
@@ -865,7 +942,7 @@ mod tests {
                     json!({ "authBinding": binding("codex_oauth", "acct-1") }),
                 ),
                 signed_in(),
-                Some((account(CODEX, "acct-1"), codex(Some("acct-1")), Some(5))),
+                Some((account(CODEX, "acct-1"), codex(Some("acct-1")), 5)),
             ),
             case(
                 "没绑账号的官方卡是 Codex CLI 自己的登录：开了官方订阅才查",
@@ -876,11 +953,7 @@ mod tests {
                     json!({ "usage_script": official_script(true) }),
                 ),
                 signed_in(),
-                Some((
-                    client_login(AppType::Codex),
-                    QuotaDisplay::ClientLogin,
-                    Some(0),
-                )),
+                Some((client_login(AppType::Codex), QuotaDisplay::ClientLogin, 0)),
             ),
             case(
                 "没绑账号、预设里带着 providerType 也不回落到授权中心默认账号",
@@ -900,21 +973,21 @@ mod tests {
                     json!({ "providerType": "codex_oauth", "authBinding": binding("codex_oauth", "acct-2") }),
                 ),
                 signed_in(),
-                Some((account(CODEX, "acct-2"), codex(Some("acct-2")), None)),
+                Some((account(CODEX, "acct-2"), codex(Some("acct-2")), 5)),
             ),
             case(
                 "没绑账号：授权中心的默认账号",
                 AppType::Claude,
                 oauth(json!({ "providerType": "codex_oauth" })),
                 signed_in(),
-                Some((account(CODEX, "cx-default"), codex(None), None)),
+                Some((account(CODEX, "cx-default"), codex(None), 5)),
             ),
             case(
                 "一个账号都没有：卡片照样画，仓库里没有键",
                 AppType::Claude,
                 oauth(json!({ "providerType": "codex_oauth" })),
                 signed_out(),
-                Some((None, codex(None), None)),
+                Some((None, codex(None), 5)),
             ),
         ]);
     }
@@ -934,7 +1007,7 @@ mod tests {
                     json!({ "providerType": "xai_oauth", "authBinding": binding("xai_oauth", "xai-1") }),
                 ),
                 signed_in(),
-                Some((account(XAI, "xai-1"), xai(Some("xai-1")), None)),
+                Some((account(XAI, "xai-1"), xai(Some("xai-1")), 5)),
             ),
             case(
                 "官方订阅模板也归到账号键，不读所在应用的客户端登录",
@@ -943,7 +1016,7 @@ mod tests {
                     json!({ "providerType": "xai_oauth", "usage_script": official_script(true) }),
                 ),
                 signed_in(),
-                Some((account(XAI, "xai-default"), xai(None), None)),
+                Some((account(XAI, "xai-default"), xai(None), 5)),
             ),
             case(
                 "这类卡没有用量开关：旧数据里的 enabled=false 不算",
@@ -954,7 +1027,7 @@ mod tests {
                     "usage_script": official_script(false),
                 })),
                 signed_in(),
-                Some((account(XAI, "xai-1"), xai(Some("xai-1")), None)),
+                Some((account(XAI, "xai-1"), xai(Some("xai-1")), 5)),
             ),
             case(
                 "一个账号都没有、开着官方订阅模板：退回脚本路径，按供应商存",
@@ -963,21 +1036,21 @@ mod tests {
                     json!({ "providerType": "xai_oauth", "usage_script": official_script(true) }),
                 ),
                 signed_out(),
-                Some((provider_key(AppType::Claude), xai(None), None)),
+                Some((provider_key(AppType::Claude), xai(None), 5)),
             ),
             case(
                 "一个账号都没有、也没开脚本：仓库里没有键",
                 AppType::Claude,
                 oauth(json!({ "providerType": "xai_oauth" })),
                 signed_out(),
-                Some((None, xai(None), None)),
+                Some((None, xai(None), 5)),
             ),
             case(
                 "绑了账号的 Grok 官方卡：默认查，间隔默认 5 分钟",
                 AppType::GrokBuild,
                 grok(json!({ "authBinding": binding("xai_oauth", " user-1 ") })),
                 signed_in(),
-                Some((account(XAI, "user-1"), xai(Some(" user-1 ")), Some(5))),
+                Some((account(XAI, "user-1"), xai(Some(" user-1 ")), 5)),
             ),
             case(
                 "绑了账号的 Grok 官方卡关掉了",
@@ -996,7 +1069,7 @@ mod tests {
                 Some((
                     client_login(AppType::GrokBuild),
                     QuotaDisplay::ClientLogin,
-                    Some(0),
+                    0,
                 )),
             ),
             case(
@@ -1028,14 +1101,14 @@ mod tests {
                 AppType::Claude,
                 bound(Value::Null),
                 signed_in(),
-                Some((account(CLAUDE, "acct-1"), claude("acct-1"), Some(5))),
+                Some((account(CLAUDE, "acct-1"), claude("acct-1"), 5)),
             ),
             case(
                 "绑了账号、开着官方订阅模板：仍是账号键，不是客户端登录（#7267）",
                 AppType::Claude,
                 bound(official_script(true)),
                 signed_in(),
-                Some((account(CLAUDE, "acct-1"), claude("acct-1"), Some(5))),
+                Some((account(CLAUDE, "acct-1"), claude("acct-1"), 5)),
             ),
             case(
                 "绑了账号但关掉了",
@@ -1053,7 +1126,7 @@ mod tests {
                     json!({ "authBinding": binding("claude_official", "acct-1") }),
                 ),
                 signed_in(),
-                Some((account(CLAUDE, "acct-1"), claude("acct-1"), Some(5))),
+                Some((account(CLAUDE, "acct-1"), claude("acct-1"), 5)),
             ),
             case(
                 "没绑账号：开了官方订阅才查，读默认登录",
@@ -1064,11 +1137,7 @@ mod tests {
                     json!({ "usage_script": official_script(true) }),
                 ),
                 signed_in(),
-                Some((
-                    client_login(AppType::Claude),
-                    QuotaDisplay::ClientLogin,
-                    Some(0),
-                )),
+                Some((client_login(AppType::Claude), QuotaDisplay::ClientLogin, 0)),
             ),
             case(
                 "没绑账号、没开",
@@ -1127,7 +1196,7 @@ mod tests {
                     QuotaDisplay::AgyAccount {
                         account_id: "acct-1".into(),
                     },
-                    Some(0),
+                    0,
                 )),
             ),
             case(
@@ -1138,7 +1207,7 @@ mod tests {
                 Some((
                     client_login(AppType::Agy),
                     QuotaDisplay::ClientLogin,
-                    Some(0),
+                    0,
                 )),
             ),
             case(
@@ -1158,7 +1227,7 @@ mod tests {
                     QuotaDisplay::AgyAccount {
                         account_id: "acct-1".into(),
                     },
-                    Some(0),
+                    0,
                 )),
             ),
             case(
@@ -1166,11 +1235,7 @@ mod tests {
                 AppType::Agy,
                 bound(official_script(true)),
                 cannot_switch,
-                Some((
-                    client_login(AppType::Agy),
-                    QuotaDisplay::ClientLogin,
-                    Some(0),
-                )),
+                Some((client_login(AppType::Agy), QuotaDisplay::ClientLogin, 0)),
             ),
             case(
                 "没绑账号的官方卡读 agy 当前登录",
@@ -1181,11 +1246,7 @@ mod tests {
                     json!({ "usage_script": official_script(true) }),
                 ),
                 signed_in(),
-                Some((
-                    client_login(AppType::Agy),
-                    QuotaDisplay::ClientLogin,
-                    Some(0),
-                )),
+                Some((client_login(AppType::Agy), QuotaDisplay::ClientLogin, 0)),
             ),
             case(
                 "写了网关 Key 的卡不是官方卡：按脚本",
@@ -1199,7 +1260,7 @@ mod tests {
                 Some((
                     provider_key(AppType::Agy),
                     QuotaDisplay::Script { multi_plan: true },
-                    Some(0),
+                    0,
                 )),
             ),
             case(
@@ -1211,11 +1272,7 @@ mod tests {
                     json!({ "usage_script": official_script(true) }),
                 ),
                 signed_in(),
-                Some((
-                    client_login(AppType::Gemini),
-                    QuotaDisplay::ClientLogin,
-                    Some(0),
-                )),
+                Some((client_login(AppType::Gemini), QuotaDisplay::ClientLogin, 0)),
             ),
         ]);
     }
@@ -1235,8 +1292,10 @@ mod tests {
                 signed_in(),
                 Some((
                     account(QuotaAccountService::Workbuddy, "wb-1"),
-                    QuotaDisplay::Workbuddy,
-                    None,
+                    QuotaDisplay::Workbuddy {
+                        account_id: id("wb-1"),
+                    },
+                    5,
                 )),
             ),
             case(
@@ -1260,7 +1319,7 @@ mod tests {
                     QuotaDisplay::Codebuddy {
                         account_id: id("u1"),
                     },
-                    None,
+                    0,
                 )),
             ),
             case(
@@ -1268,7 +1327,7 @@ mod tests {
                 AppType::Codebuddy,
                 card(OFFICIAL, json!({}), json!({})),
                 signed_in(),
-                Some((None, QuotaDisplay::Codebuddy { account_id: None }, None)),
+                Some((None, QuotaDisplay::Codebuddy { account_id: None }, 0)),
             ),
             case(
                 "Kimi 官方账号卡：账号就是供应商 id",
@@ -1280,7 +1339,7 @@ mod tests {
                     QuotaDisplay::Kimi {
                         account_id: "card".into(),
                     },
-                    None,
+                    5,
                 )),
             ),
             case(
@@ -1295,7 +1354,7 @@ mod tests {
                 Some((
                     provider_key(AppType::Kimi),
                     QuotaDisplay::Script { multi_plan: true },
-                    Some(0),
+                    0,
                 )),
             ),
         ]);
@@ -1314,7 +1373,7 @@ mod tests {
             Some((
                 provider_key(AppType::Claude),
                 QuotaDisplay::Script { multi_plan },
-                Some(minutes),
+                minutes,
             ))
         };
         check(vec![
@@ -1374,7 +1433,7 @@ mod tests {
                 Some((
                     provider_key(AppType::Codex),
                     QuotaDisplay::Script { multi_plan: true },
-                    Some(0),
+                    0,
                 )),
             ),
             case(
@@ -1389,7 +1448,7 @@ mod tests {
                 Some((
                     provider_key(AppType::OpenCode),
                     QuotaDisplay::Script { multi_plan: true },
-                    Some(0),
+                    0,
                 )),
             ),
         ]);
@@ -1483,7 +1542,7 @@ mod tests {
             minutes(AppType::Claude, relay(script(true, "balance")), signed_in()),
             Some(0)
         );
-        // Copilot 反代卡没有用量配置：照卡片的 5 分钟
+        // Copilot 反代卡没有用量配置：照卡片自己的间隔
         let copilot = || {
             card(
                 THIRD_PARTY,
@@ -1500,6 +1559,169 @@ mod tests {
             json!({ "authBinding": binding("claude_official", "acct-1") }),
         );
         assert_eq!(minutes(AppType::Claude, claude, signed_in()), None);
+    }
+
+    /// 每种卡的定时重查间隔都是具体数值，界面照着用、不另设默认。这张表就是并入前各卡
+    /// 的实际间隔（界面当时自己补的默认也算在内）。
+    #[test]
+    fn every_card_kind_has_a_concrete_auto_query_interval() {
+        let minutes = |app: AppType, provider: Provider| {
+            resolve(&app, &provider, &signed_in())
+                .expect("source")
+                .auto_query_minutes
+        };
+        let relay = |meta: Value| card(THIRD_PARTY, claude_relay(), meta);
+        let official = |settings: Value, meta: Value| card(OFFICIAL, settings, meta);
+        let with_interval = |template: &str, interval: u64| json!({ "enabled": true, "language": "javascript", "code": "", "templateType": template, "autoQueryInterval": interval });
+        let cases: Vec<(&str, AppType, Provider, u64)> = vec![
+            (
+                "Copilot CLI 官方卡",
+                AppType::Copilot,
+                official(
+                    json!({ "env": {} }),
+                    json!({ "authBinding": binding("github_copilot", "gh-1") }),
+                ),
+                5,
+            ),
+            (
+                "Copilot 反代卡",
+                AppType::Claude,
+                relay(json!({ "providerType": "github_copilot" })),
+                5,
+            ),
+            (
+                "Copilot 反代卡不读卡上存的间隔",
+                AppType::Claude,
+                relay(json!({ "usage_script": with_interval(TEMPLATE_GITHUB_COPILOT, 30) })),
+                5,
+            ),
+            (
+                "Codex OAuth 卡",
+                AppType::Claude,
+                relay(json!({ "providerType": "codex_oauth" })),
+                5,
+            ),
+            (
+                "Codex OAuth 卡不读卡上存的间隔",
+                AppType::Claude,
+                relay(
+                    json!({ "providerType": "codex_oauth", "usage_script": with_interval("custom", 30) }),
+                ),
+                5,
+            ),
+            (
+                "xAI OAuth 卡",
+                AppType::Claude,
+                relay(json!({ "providerType": "xai_oauth" })),
+                5,
+            ),
+            (
+                "绑了账号的 Codex 官方卡",
+                AppType::Codex,
+                official(
+                    json!({ "auth": {}, "config": "" }),
+                    json!({ "authBinding": binding("codex_oauth", "a") }),
+                ),
+                5,
+            ),
+            (
+                "绑了账号的 Codex 官方卡，存了间隔",
+                AppType::Codex,
+                official(
+                    json!({ "auth": {}, "config": "" }),
+                    json!({ "authBinding": binding("codex_oauth", "a"), "usage_script": with_interval(TEMPLATE_OFFICIAL_SUBSCRIPTION, 12) }),
+                ),
+                12,
+            ),
+            (
+                "绑了账号的 Claude 官方卡",
+                AppType::Claude,
+                official(
+                    json!({ "env": {} }),
+                    json!({ "authBinding": binding("claude_official", "a") }),
+                ),
+                5,
+            ),
+            (
+                "绑了账号的 Grok 官方卡",
+                AppType::GrokBuild,
+                official(
+                    json!({ "config": "" }),
+                    json!({ "authBinding": binding("xai_oauth", "a") }),
+                ),
+                5,
+            ),
+            (
+                "绑了账号的 Antigravity 官方卡：没存间隔就不定时查",
+                AppType::Agy,
+                official(
+                    json!({ "env": {} }),
+                    json!({ "authBinding": binding("agy_oauth", "a"), "usage_script": official_script(true) }),
+                ),
+                0,
+            ),
+            (
+                "客户端登录：没存间隔就不定时查",
+                AppType::Claude,
+                official(
+                    json!({ "env": {} }),
+                    json!({ "usage_script": official_script(true) }),
+                ),
+                0,
+            ),
+            (
+                "客户端登录，存了间隔",
+                AppType::Claude,
+                official(
+                    json!({ "env": {} }),
+                    json!({ "usage_script": with_interval(TEMPLATE_OFFICIAL_SUBSCRIPTION, 10) }),
+                ),
+                10,
+            ),
+            (
+                "WorkBuddy 官方登录卡",
+                AppType::WorkBuddy,
+                official(
+                    json!({}),
+                    json!({ "authBinding": binding("workbuddy_account", "wb") }),
+                ),
+                5,
+            ),
+            (
+                "CodeBuddy 官方登录卡：不定时查",
+                AppType::Codebuddy,
+                official(
+                    json!({}),
+                    json!({ "authBinding": binding("codebuddy_oauth", "cb") }),
+                ),
+                0,
+            ),
+            (
+                "Kimi 官方账号卡",
+                AppType::Kimi,
+                card(
+                    None,
+                    json!({ "provider": { "type": "kimi", "oauth": { "storage": "file", "key": "oauth/kimi-code" } } }),
+                    json!({}),
+                ),
+                5,
+            ),
+            (
+                "第三方脚本：没存间隔就不定时查",
+                AppType::Claude,
+                relay(json!({ "usage_script": script(true, "balance") })),
+                0,
+            ),
+            (
+                "第三方脚本，存了间隔",
+                AppType::Claude,
+                relay(json!({ "usage_script": with_interval("balance", 30) })),
+                30,
+            ),
+        ];
+        for (name, app, provider, expected) in cases {
+            assert_eq!(minutes(app, provider), expected, "{name}");
+        }
     }
 
     #[test]
@@ -1542,6 +1764,21 @@ mod tests {
         assert_eq!(
             serde_json::to_value(QuotaDisplay::ClientLogin).expect("serialize display"),
             json!({ "kind": "clientLogin" })
+        );
+        assert_eq!(
+            serde_json::to_value(QuotaDisplay::CopilotCli {
+                account_id: None,
+                cli_login: Some("octo".into()),
+            })
+            .expect("serialize display"),
+            json!({ "kind": "copilotCli", "accountId": null, "cliLogin": "octo" })
+        );
+        assert_eq!(
+            serde_json::to_value(QuotaDisplay::Workbuddy {
+                account_id: Some("wb-1".into()),
+            })
+            .expect("serialize display"),
+            json!({ "kind": "workbuddy", "accountId": "wb-1" })
         );
     }
 }

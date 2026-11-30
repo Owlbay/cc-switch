@@ -3,8 +3,9 @@
 //! 提供 Copilot OAuth 认证相关的 Tauri 命令，支持多账号管理。
 
 use crate::proxy::providers::copilot_auth::{
-    CopilotAuthManager, CopilotModelOptions, CopilotUsageResponse, GitHubAccount,
+    CopilotAuthError, CopilotAuthManager, CopilotModelOptions, CopilotUsageResponse, GitHubAccount,
 };
+use crate::services::quota::{self, QuotaAccountService, QuotaSourceKey, QuotaTrigger};
 use std::sync::Arc;
 use tauri::State;
 use tokio::sync::RwLock;
@@ -47,26 +48,50 @@ pub async fn copilot_get_models_for_account(
         .map_err(|e| e.to_string())
 }
 
-/// 获取 Copilot 使用量信息（向后兼容：使用第一个账号）
+/// 授权中心默认 GitHub 账号的 Copilot 用量（GitHub 的原始回包），经统一刷新入口取数：
+/// 和按账号查是同一个键、同一份快照。一个 GitHub 账号都没有时没有键可查，直接报错。
 #[tauri::command]
 pub async fn copilot_get_usage(
+    app: tauri::AppHandle,
     state: State<'_, CopilotAuthState>,
+    trigger: QuotaTrigger,
 ) -> Result<CopilotUsageResponse, String> {
-    let auth_manager = state.0.read().await;
-    auth_manager.fetch_usage().await.map_err(|e| e.to_string())
+    let default_account = state.0.read().await.resolve_default_account_id().await;
+    let Some(account_id) = default_account else {
+        return Err(CopilotAuthError::GitHubTokenInvalid.to_string());
+    };
+    let key = QuotaSourceKey::account(QuotaAccountService::Copilot, account_id);
+    let refreshed = quota::refresh_interactive(&app, key, trigger).await?;
+    usage_of(refreshed)
 }
 
-/// 获取指定账号的 Copilot 使用量信息
+/// 指定 GitHub 账号的 Copilot 用量（GitHub 的原始回包），经统一刷新入口取数。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn copilot_get_usage_for_account(
+    app: tauri::AppHandle,
     account_id: String,
-    state: State<'_, CopilotAuthState>,
+    trigger: QuotaTrigger,
 ) -> Result<CopilotUsageResponse, String> {
-    let auth_manager = state.0.read().await;
-    auth_manager
-        .fetch_usage_for_account(&account_id)
-        .await
-        .map_err(|e| e.to_string())
+    let key = QuotaSourceKey::account(QuotaAccountService::Copilot, account_id);
+    let refreshed = quota::refresh_interactive(&app, key, trigger).await?;
+    usage_of(refreshed)
+}
+
+/// 刷新入口给出的结果里的原始用量。命令只返回用量本身：没查到（确定性失败的占位）、
+/// 被「只手动查询额度」拦下又没有快照时都以报错返回，界面留着它上一次查到的。
+fn usage_of(refreshed: quota::Refreshed) -> Result<CopilotUsageResponse, String> {
+    let absent = refreshed.absent;
+    let quota = refreshed
+        .raw
+        .into_copilot()
+        .ok_or_else(|| "unexpected Copilot quota shape".to_string())?;
+    match quota.usage {
+        Some(usage) => Ok(usage),
+        None if absent => Err("Copilot usage has not been queried yet".to_string()),
+        None => Err(quota
+            .error
+            .unwrap_or_else(|| "Failed to fetch Copilot usage".to_string())),
+    }
 }
 
 // ==================== Copilot CLI 当前登录 ====================

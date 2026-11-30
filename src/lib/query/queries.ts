@@ -1,6 +1,6 @@
 import { useRef } from "react";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
-import { useBackendGatedQuotaQuery } from "./quotaPolicy";
+import { QUOTA_STALE_AFTER_MS, useBackendGatedQuotaQuery } from "./quotaPolicy";
 import { providersApi } from "@/lib/api/providers";
 import { usageApi } from "@/lib/api/usage";
 import { sessionsApi } from "@/lib/api/sessions";
@@ -111,10 +111,10 @@ export interface LastGoodSnapshot<T> {
   at: number; // 该成功结果的获取时刻（ms）
 }
 
-/** 脚本路径 UsageResult 的快照类型（历史别名）。 */
-export type LastGoodUsage = LastGoodSnapshot<UsageResult>;
-
-/** 在最近一次成功后多久内，失败仍继续展示该成功值。 */
+/**
+ * 在最近一次成功后多久内，失败仍继续展示该成功值。和后端额度仓库的 `KEEP_LAST_GOOD_MS` 是
+ * 同一个窗口，两边的值经 `tests/config/backendConstants.json` 比对。
+ */
 export const KEEP_LAST_GOOD_MS = 10 * 60 * 1000; // 10 分钟
 
 /**
@@ -218,12 +218,12 @@ export const useUsageQuery = (
 ) => {
   const { enabled = true, autoQueryInterval = 0 } = options || {};
 
-  // 计算 staleTime：如果有自动刷新间隔，使用该间隔；否则默认 5 分钟
+  // 计算 staleTime：有自动刷新间隔就和它一致；没有（不定时重查）时用通用的时效。
   // 这样可以避免切换 app 页面时重复触发查询
   const staleTime =
     autoQueryInterval > 0
       ? autoQueryInterval * 60 * 1000 // 与刷新间隔保持一致
-      : 5 * 60 * 1000; // 默认 5 分钟
+      : QUOTA_STALE_AFTER_MS;
 
   // 这条查询不被前端的「只手动查询额度」拦：第三方余额 / 脚本不受它约束。卡上存着官方
   // 模板时由后端按 trigger 决定取不取数；被拦下又没有快照时返回 null（还没查过）。
@@ -249,7 +249,7 @@ export const useUsageQuery = (
 
   // Keep-last-good：失败时在 10 分钟窗口内继续展示上一次成功值（见 resolveDisplayUsage）。
   // 每个 hook 实例各持一份 ref（按卡片维度）；ref 写入是幂等的（同份成功重复写无副作用）。
-  const lastGoodRef = useRef<LastGoodUsage | null>(null);
+  const lastGoodRef = useRef<LastGoodSnapshot<UsageResult> | null>(null);
   const { data, lastQueriedAt, lastGood } = resolveDisplayUsage(
     query.data ?? undefined,
     query.dataUpdatedAt,

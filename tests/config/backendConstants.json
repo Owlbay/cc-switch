@@ -107,6 +107,7 @@
     "kimi_monthly_code"
   ],
   "quotaWarnBelowPercent": 20.0,
+  "quotaKeepLastGoodMs": 600000,
   "exchangeRateCurrencies": [
     "CNY",
     "EUR",
@@ -496,6 +497,7 @@
     "shapes": [
       "subscription",
       "script",
+      "copilot",
       "codebuddy",
       "workbuddy"
     ]

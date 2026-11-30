@@ -122,14 +122,14 @@ function renderCard(
   client: QueryClient,
   appId: AppId,
   display: QuotaDisplay,
-  options: { isCurrent?: boolean; autoQueryMinutes?: number | null } = {},
+  options: { isCurrent?: boolean; autoQueryMinutes?: number } = {},
 ) {
   return withClient(
     client,
     <ProviderQuotaFooter
       appId={appId}
       provider={provider}
-      source={quotaSource(display, options.autoQueryMinutes ?? null)}
+      source={quotaSource(display, options.autoQueryMinutes)}
       isCurrent={options.isCurrent ?? true}
     />,
   );
@@ -332,29 +332,104 @@ describe("quota registry", () => {
     expect(screen.queryByText("正在查询额度…")).not.toBeInTheDocument();
   });
 
-  it("polls the current card at the resolved interval, five minutes by default", async () => {
-    const interval = (client: QueryClient, key: unknown[]) => {
-      const options = client.getQueryCache().find({ queryKey: key })
-        ?.observers[0]?.options as { refetchInterval?: unknown } | undefined;
-      return options?.refetchInterval;
-    };
+  const pollInterval = (client: QueryClient, key: readonly unknown[]) => {
+    const options = client.getQueryCache().find({ queryKey: key })?.observers[0]
+      ?.options as { refetchInterval?: unknown } | undefined;
+    return options?.refetchInterval;
+  };
+
+  // 定时重查的间隔只有一个来源：后端随额度来源下发的 autoQueryMinutes。各种卡的查询都照它
+  // 轮询，登记表和 hook 里没有自己的默认值
+  it.each<[QuotaDisplay, AppId, unknown[]]>([
+    [
+      { kind: "copilot", accountId: "acc" },
+      "claude",
+      ["copilot", "quota", "acc"],
+    ],
+    [
+      { kind: "copilotCli", accountId: "acc", cliLogin: null },
+      "copilot",
+      ["copilot", "quota", "acc"],
+    ],
+    [
+      { kind: "codexAccount", accountId: "acc" },
+      "claude",
+      ["codex_oauth", "quota", "acc"],
+    ],
+    [
+      { kind: "xaiAccount", accountId: null },
+      "codex",
+      ["xai_oauth", "quota", "default"],
+    ],
+    [
+      { kind: "claudeAccount", accountId: "acc" },
+      "claude",
+      ["claude_official", "quota", "acc"],
+    ],
+    [
+      { kind: "agyAccount", accountId: "acc" },
+      "agy",
+      ["agy_oauth", "quota", "acc"],
+    ],
+    [
+      { kind: "kimi", accountId: "acc" },
+      "kimi",
+      ["kimi_oauth", "quota", "acc"],
+    ],
+    [
+      { kind: "clientLogin" },
+      "grokbuild",
+      ["subscription", "quota", "grokbuild"],
+    ],
+    [
+      { kind: "workbuddy", accountId: "acc" },
+      "workbuddy",
+      ["workbuddy-account-quota", "acc"],
+    ],
+  ])(
+    "polls the current %j card at the interval the backend resolved",
+    async (display, appId, key) => {
+      const resolved = createTestQueryClient();
+      renderCard(resolved, appId, display, { autoQueryMinutes: 7 });
+      await waitFor(() => expect(pollInterval(resolved, key)).toBe(7 * 60_000));
+
+      // 间隔为 0：只查一次，不轮询
+      const off = createTestQueryClient();
+      renderCard(off, appId, display, { autoQueryMinutes: 0 });
+      await waitFor(() => expect(off.getQueryData(key)).toBeDefined());
+      expect(pollInterval(off, key)).toBe(false);
+    },
+  );
+
+  it("does not poll a card that is not the current one", async () => {
     const key = ["claude_official", "quota", "acc"];
-    const display: QuotaDisplay = { kind: "claudeAccount", accountId: "acc" };
-
-    const resolved = createTestQueryClient();
-    renderCard(resolved, "claude", display, { autoQueryMinutes: 12 });
-    await waitFor(() => expect(interval(resolved, key)).toBe(12 * 60_000));
-
-    const fallback = createTestQueryClient();
-    renderCard(fallback, "claude", display);
-    await waitFor(() => expect(interval(fallback, key)).toBe(5 * 60_000));
-
-    // 不是正在用的那张卡、或间隔为 0：只查一次，不轮询
     const idle = createTestQueryClient();
-    renderCard(idle, "claude", display, { isCurrent: false });
+    renderCard(
+      idle,
+      "claude",
+      { kind: "claudeAccount", accountId: "acc" },
+      { isCurrent: false, autoQueryMinutes: 12 },
+    );
     await waitFor(() => expect(idle.getQueryData(key)).toBeDefined());
-    expect(interval(idle, key)).toBe(false);
+    expect(pollInterval(idle, key)).toBe(false);
   });
+
+  // 授权中心的账号行不轮询：打开页面时查一次
+  it.each(backend.quotaEnums.accountServices as QuotaAccountService[])(
+    "does not poll a %s account row",
+    async (service) => {
+      const client = createTestQueryClient();
+      const { keyPrefix, keySuffix } =
+        accountQuotaRegistration(service)!.account;
+      const key = [...keyPrefix, "acc", ...(keySuffix?.("zh") ?? [])];
+      withClient(
+        client,
+        <AccountQuota service={service} accountId="acc" login="me" />,
+      );
+      await waitFor(() => expect(client.getQueryData(key)).toBeDefined());
+      expect(pollInterval(client, key) || false).toBe(false);
+    },
+  );
 
   it("only treats registered account quota queries as refreshable", () => {
     const client = createTestQueryClient();

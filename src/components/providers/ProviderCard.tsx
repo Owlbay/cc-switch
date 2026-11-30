@@ -23,10 +23,7 @@ import {
 import { ProviderQuotaFooter } from "@/components/quota/ProviderQuotaFooter";
 import { quotaCardPlanQuery } from "@/components/quota/quotaRegistry";
 import { PROVIDER_TYPES } from "@/config/constants";
-import {
-  extractCodexExperimentalBearerToken,
-  extractProviderBaseUrl,
-} from "@/utils/codexConfigUtils";
+import { extractProviderBaseUrl } from "@/utils/codexConfigUtils";
 import {
   copilotByokConfigOf,
   copilotEnvOf,
@@ -38,7 +35,7 @@ import {
 } from "@/lib/authBinding";
 import {
   isCopilotProxyCard,
-  isOfficialAccount,
+  isOfficialCard,
   resolveCodexOfficialIdentity,
   supportsConnectivityCheck,
 } from "@/utils/providerCapabilities";
@@ -134,43 +131,6 @@ function HealthChip({
         ? { key: "health", label: t("health.degraded"), tone: "warning" }
         : { key: "health", label: t("health.circuitOpen"), tone: "danger" };
   return <CardChipBadge chip={chip} />;
-}
-
-/** 判断是否为官方供应商（无自定义 base URL / API key，直连官方 API） */
-function isOfficialProvider(provider: Provider, appId: AppId): boolean {
-  if (appId === "kimi") return isOfficialAccount(appId, provider);
-  if (provider.category === "official") {
-    return true;
-  }
-  if (appId === "copilot") return !isCopilotByok(provider.settingsConfig);
-
-  const config = provider.settingsConfig as Record<string, any>;
-  if (appId === "claude") {
-    const baseUrl = config?.env?.ANTHROPIC_BASE_URL;
-    return !baseUrl || (typeof baseUrl === "string" && baseUrl.trim() === "");
-  }
-  if (appId === "codex") {
-    // 无 OPENAI_API_KEY → 使用 Codex CLI 内置 OAuth（官方）
-    const apiKey = config?.auth?.OPENAI_API_KEY;
-    const bearerToken =
-      typeof config?.config === "string"
-        ? extractCodexExperimentalBearerToken(config.config)
-        : undefined;
-    return (
-      !bearerToken &&
-      (!apiKey || (typeof apiKey === "string" && apiKey.trim() === ""))
-    );
-  }
-  if (appId === "gemini" || appId === "agy") {
-    // 无 GEMINI_API_KEY 且无 GOOGLE_GEMINI_BASE_URL → Google OAuth 官方模式
-    const apiKey = config?.env?.GEMINI_API_KEY;
-    const baseUrl = config?.env?.GOOGLE_GEMINI_BASE_URL;
-    return (
-      (!apiKey || (typeof apiKey === "string" && apiKey.trim() === "")) &&
-      (!baseUrl || (typeof baseUrl === "string" && baseUrl.trim() === ""))
-    );
-  }
-  return false;
 }
 
 /** Copilot CLI 卡片显示模型（`COPILOT_MODEL`），自带模型卡再带上地址。 */
@@ -270,7 +230,7 @@ export function ProviderCard({
   const quotaSourcePending = useQuotaSourcePending(appId, provider.id);
   const quotaDisplay = quotaSource?.display ?? null;
 
-  const isOfficial = isOfficialProvider(provider, appId);
+  const isOfficial = isOfficialCard(provider, appId);
   // Claude 官方卡绑了 Claude 官方账号：副标题写账号
   const claudeBoundAccountId =
     appId === "claude" && isOfficial

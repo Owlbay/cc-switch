@@ -5,11 +5,13 @@
 
 use tauri::Manager;
 
-use super::failure::{classify, QuotaFetchError};
+use super::copilot::CopilotQuota;
+use super::failure::{classify, QuotaFailureKind, QuotaFetchError};
 use super::key::{QuotaAccountService, QuotaSourceKey};
 use super::refresh::{is_agy, QuotaRequest};
 use super::store::{QuotaRaw, QuotaStore};
 use crate::app_config::AppType;
+use crate::proxy::providers::copilot_auth::CopilotAuthError;
 use crate::services::claude_account::AccountPlan;
 
 /// 取数处给出的一次结果。
@@ -243,7 +245,7 @@ pub(super) async fn fetch(
                 let state = app
                     .try_state::<commands::CopilotAuthState>()
                     .ok_or_else(|| no_state("Copilot"))?;
-                commands::copilot_account_usage(&state, Some(account_id))
+                fetch_copilot(&state, Some(account_id))
                     .await
                     .map(Fetched::from)
             }
@@ -281,6 +283,57 @@ pub(super) async fn fetch(
         } => commands::query_usage_by_script(app, app_type, provider_id, request.source())
             .await
             .map(Fetched::from),
+    }
+}
+
+/// 查一个 GitHub 账号的 Copilot 用量；不指定账号就是授权中心的默认账号。卡片、授权中心、
+/// 托盘按账号键刷新时走这里，脚本查询路径替存着 Copilot 用量模板的卡查时也是这一次取数。
+pub(crate) async fn fetch_copilot(
+    state: &crate::commands::CopilotAuthState,
+    account_id: Option<&str>,
+) -> Result<CopilotQuota, QuotaFetchError> {
+    let auth_manager = state.0.read().await;
+    let usage = match account_id {
+        Some(account_id) => auth_manager.fetch_usage_for_account(account_id).await,
+        None => auth_manager.fetch_usage().await,
+    };
+    match usage {
+        Ok(usage) => Ok(CopilotQuota::fetched(usage)),
+        Err(error) => {
+            // 没指定账号、授权中心里也没有 GitHub 账号时 `fetch_usage` 同样报令牌无效：
+            // 那是没登录，不是登录过期
+            let signed_out =
+                account_id.is_none() && auth_manager.resolve_default_account_id().await.is_none();
+            let kind = if signed_out {
+                QuotaFailureKind::NoCredentials
+            } else {
+                copilot_usage_failure(&error)
+            };
+            Err(QuotaFetchError::new(kind, error.to_string()))
+        }
+    }
+}
+
+/// Copilot 额度没查到时归哪一类：连不上是瞬时；没有这个账号是没登录；GitHub 拒了令牌是
+/// 登录过期；其余按上游状态码或配置错误算。
+fn copilot_usage_failure(error: &CopilotAuthError) -> QuotaFailureKind {
+    match error {
+        CopilotAuthError::NetworkError(_) => QuotaFailureKind::Transient,
+        CopilotAuthError::UsageRequestFailed { status, .. } => {
+            QuotaFailureKind::from_http_status(*status)
+        }
+        CopilotAuthError::AccountNotFound(_)
+        | CopilotAuthError::DeviceFlowNotStarted
+        | CopilotAuthError::AuthorizationPending => QuotaFailureKind::NoCredentials,
+        CopilotAuthError::GitHubTokenInvalid
+        | CopilotAuthError::ModelsUnauthorized
+        | CopilotAuthError::AccessDenied
+        | CopilotAuthError::ExpiredToken => QuotaFailureKind::LoginExpired,
+        CopilotAuthError::CopilotTokenFetchFailed(_)
+        | CopilotAuthError::ParseError(_)
+        | CopilotAuthError::IoError(_)
+        | CopilotAuthError::NoCopilotSubscription
+        | CopilotAuthError::InvalidDomain(_) => QuotaFailureKind::ConfigError,
     }
 }
 
@@ -636,5 +689,70 @@ mod tests {
         let mut other: QuotaRaw = good("pro").into();
         restamp_workbuddy(&mut other, false);
         assert_eq!(plan_of(&other), Some("pro"));
+    }
+}
+
+#[cfg(test)]
+mod copilot_usage_failure_tests {
+    use super::copilot_usage_failure;
+    use crate::proxy::providers::copilot_auth::CopilotAuthError;
+    use crate::services::quota::QuotaFailureKind::{self, *};
+
+    /// Copilot 额度没查到时的类别：只有连不上和上游 5xx / 429 是瞬时；没有账号是没登录，
+    /// GitHub 拒了令牌是登录过期，其余是配置错误。
+    #[test]
+    fn copilot_usage_errors_map_to_their_failure_kind() {
+        let http = |status| CopilotAuthError::UsageRequestFailed {
+            status,
+            body: String::new(),
+        };
+        let cases: Vec<(CopilotAuthError, QuotaFailureKind)> = vec![
+            (CopilotAuthError::NetworkError("reset".into()), Transient),
+            (http(500), Transient),
+            (http(503), Transient),
+            (http(429), Transient),
+            (http(403), ConfigError),
+            (http(404), ConfigError),
+            (CopilotAuthError::GitHubTokenInvalid, LoginExpired),
+            (CopilotAuthError::ModelsUnauthorized, LoginExpired),
+            (CopilotAuthError::AccessDenied, LoginExpired),
+            (CopilotAuthError::ExpiredToken, LoginExpired),
+            (
+                CopilotAuthError::AccountNotFound("gh".into()),
+                NoCredentials,
+            ),
+            (CopilotAuthError::DeviceFlowNotStarted, NoCredentials),
+            (CopilotAuthError::AuthorizationPending, NoCredentials),
+            (CopilotAuthError::NoCopilotSubscription, ConfigError),
+            (CopilotAuthError::ParseError("bad json".into()), ConfigError),
+            (CopilotAuthError::IoError("disk".into()), ConfigError),
+            (CopilotAuthError::InvalidDomain("x".into()), ConfigError),
+            (
+                CopilotAuthError::CopilotTokenFetchFailed("HTTP 500".into()),
+                ConfigError,
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(copilot_usage_failure(&error), expected, "{error:?}");
+        }
+    }
+
+    /// 授权中心里没有 GitHub 账号：Copilot 反代卡查不了是「没登录」，不是登录过期或
+    /// 瞬时失败；指定的账号不在授权中心里同理。都不发请求。
+    #[tokio::test]
+    async fn copilot_usage_without_an_account_is_no_credentials() {
+        use crate::commands::CopilotAuthState;
+        use crate::proxy::providers::copilot_auth::CopilotAuthManager;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let state = CopilotAuthState(std::sync::Arc::new(tokio::sync::RwLock::new(
+            CopilotAuthManager::new(dir.path().to_path_buf()),
+        )));
+        for account in [None, Some("missing")] {
+            let error = super::fetch_copilot(&state, account)
+                .await
+                .expect_err("no account to query");
+            assert_eq!(error.kind, NoCredentials, "{account:?}: {error}");
+        }
     }
 }

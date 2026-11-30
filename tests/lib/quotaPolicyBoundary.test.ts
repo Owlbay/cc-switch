@@ -81,10 +81,11 @@ function calleeName(call: ts.CallExpression): string | undefined {
  * - `both`：官方账号额度。前端经 `useQuotaQuery`（开关开着就不自己发），后端的统一刷新入口
  *   再按 `trigger` 把一道；
  * - `backend`：供应商卡片按用量配置查的脚本额度。第三方余额 / 脚本不受这个开关约束，卡上存
- *   的是不是官方模板只有后端知道，所以前端照常发、带上 `trigger`，拦不拦由后端决定；
- * - `frontend`：不经后端的刷新入口、没有 `trigger`（Copilot 的两个用量接口），只靠前端。
+ *   的是不是官方模板只有后端知道，所以前端照常发、带上 `trigger`，拦不拦由后端决定。
+ *
+ * 没有只靠前端把关的额度命令：每条都经后端的刷新入口、带着 `trigger`。
  */
-type QuotaGate = "both" | "backend" | "frontend";
+type QuotaGate = "both" | "backend";
 
 /** 取额度的 Tauri 命令。和后端 `quota::tests` 里的名单对应；新加额度命令要在这里登记。 */
 const QUOTA_FETCH_COMMANDS: Record<string, QuotaGate> = {
@@ -97,8 +98,8 @@ const QUOTA_FETCH_COMMANDS: Record<string, QuotaGate> = {
   codebuddy_account_quota: "both",
   workbuddy_account_quota: "both",
   queryProviderUsage: "backend",
-  copilot_get_usage: "frontend",
-  copilot_get_usage_for_account: "frontend",
+  copilot_get_usage: "both",
+  copilot_get_usage_for_account: "both",
 };
 
 /** 名字里带 quota / usage / balance，但不是「取某张卡、某个账号的额度」的命令，各有原因。 */
@@ -225,7 +226,6 @@ function quotaFetchers(): Map<string, QuotaGate> {
 /** 这种把关方式的额度取数可以写在哪个查询 hook 里面。 */
 const GATING_HOOKS: Record<QuotaGate, string[]> = {
   both: ["useQuotaQuery"],
-  frontend: ["useQuotaQuery"],
   backend: ["useQuotaQuery", "useBackendGatedQuotaQuery"],
 };
 
@@ -334,13 +334,12 @@ describe("quota refresh policy lives in quotaPolicy.ts and the backend", () => {
         .map(({ command }) => command),
     ).toEqual([]);
 
-    // 经后端刷新入口的额度命令，封装都把 trigger 显式传给后端（后端的参数是必填的）
+    // 额度命令都经后端的刷新入口，封装都把 trigger 显式传给后端（后端的参数是必填的）
     expect(
       apiSites
         .filter(
           (site) =>
             QUOTA_FETCH_COMMANDS[site.command] !== undefined &&
-            QUOTA_FETCH_COMMANDS[site.command] !== "frontend" &&
             !(site.takesTrigger && site.passesTrigger),
         )
         .map(({ wrapper, command }) => `${wrapper ?? "?"} -> ${command}`),
@@ -358,16 +357,16 @@ describe("quota refresh policy lives in quotaPolicy.ts and the backend", () => {
     ).toEqual([]);
   });
 
-  // 「只手动查询额度」在前端由 `useQuotaQuery` 把关。经后端统一刷新入口的额度命令还有后端
-  // 那一道；Copilot 的用量接口没有，绕开 `useQuotaQuery` 就完全不受这个开关管了。供应商卡片
-  // 的脚本额度（第三方余额 / 脚本不受约束）只由后端把关，可以走 `useBackendGatedQuotaQuery`。
+  // 「只手动查询额度」在前端由 `useQuotaQuery` 把关，后端的统一刷新入口再按 `trigger` 把
+  // 一道。供应商卡片的脚本额度（第三方余额 / 脚本不受约束）只由后端把关，可以走
+  // `useBackendGatedQuotaQuery`。
   it("every quota fetch is issued from inside its gating query hook", () => {
     const fetchers = quotaFetchers();
     expect(Object.fromEntries(fetchers)).toEqual({
-      copilotGetUsage: "frontend",
-      "copilotApi.copilotGetUsage": "frontend",
-      copilotGetUsageForAccount: "frontend",
-      "copilotApi.copilotGetUsageForAccount": "frontend",
+      copilotGetUsage: "both",
+      "copilotApi.copilotGetUsage": "both",
+      copilotGetUsageForAccount: "both",
+      "copilotApi.copilotGetUsageForAccount": "both",
       "subscriptionApi.getQuota": "both",
       "subscriptionApi.getCodexOauthQuota": "both",
       "subscriptionApi.getXaiOauthQuota": "both",
@@ -405,7 +404,7 @@ describe("quota refresh policy lives in quotaPolicy.ts and the backend", () => {
         if (!ts.isCallExpression(node)) return;
         const callee = calleeName(node);
         const gate = callee ? fetchers.get(callee) : undefined;
-        if (!callee || !gate || gate === "frontend") return;
+        if (!callee || !gate) return;
         const trigger = node.arguments[node.arguments.length - 1];
         if (
           trigger &&
@@ -470,7 +469,7 @@ describe("quota refresh policy lives in quotaPolicy.ts and the backend", () => {
 
   it("the gating guard tells a gated fetch from a bare one", () => {
     const fetchers = new Map<string, QuotaGate>([
-      ["copilotGetUsage", "frontend"],
+      ["copilotGetUsage", "both"],
       ["subscriptionApi.getQuota", "both"],
       ["usageApi.query", "backend"],
     ]);
@@ -482,7 +481,7 @@ describe("quota refresh policy lives in quotaPolicy.ts and the backend", () => {
           useQuotaQuery({
             queryKey: ["a", id],
             queryFn: async (trigger) => {
-              const usage = await copilotGetUsage();
+              const usage = await copilotGetUsage(trigger);
               return subscriptionApi.getQuota(id, trigger) ?? usage;
             },
           });
@@ -496,14 +495,14 @@ describe("quota refresh policy lives in quotaPolicy.ts and the backend", () => {
     expect(
       check(`
         export const useB = () =>
-          useQuery({ queryKey: ["b"], queryFn: () => copilotGetUsage() });
+          useQuery({ queryKey: ["b"], queryFn: () => copilotGetUsage("auto") });
         export const once = () => subscriptionApi.getQuota("claude", "auto");
-        // 官方账号额度、只靠前端把关的接口不能只交给后端把关
+        // 官方账号额度不能只交给后端把关
         export const useC = (id: string) =>
           useBackendGatedQuotaQuery({
             queryKey: ["c", id],
             queryFn: async (trigger) => {
-              await copilotGetUsage();
+              await copilotGetUsage(trigger);
               return subscriptionApi.getQuota(id, trigger);
             },
           });

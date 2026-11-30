@@ -350,6 +350,7 @@ fn shape_name(shape: QuotaShape) -> &'static str {
     match shape {
         QuotaShape::Subscription => "subscription",
         QuotaShape::Script => "script",
+        QuotaShape::Copilot => "copilot",
         QuotaShape::Codebuddy => "codebuddy",
         QuotaShape::Workbuddy => "workbuddy",
     }
@@ -491,6 +492,7 @@ pub async fn refresh_interactive(
 mod tests {
     use super::*;
     use crate::provider::UsageResult;
+    use crate::services::quota::copilot::CopilotQuota;
     use crate::services::quota::failure::KEEP_LAST_GOOD_MS;
     use crate::services::quota::QuotaFailureKind;
     use crate::services::subscription::{CredentialStatus, SubscriptionQuota};
@@ -532,6 +534,114 @@ mod tests {
 
     fn plan_of(raw: &QuotaRaw) -> Option<&str> {
         raw.as_subscription()?.plan_name.as_deref()
+    }
+
+    fn copilot_account() -> QuotaSourceKey {
+        QuotaSourceKey::account(QuotaAccountService::Copilot, "gh-1")
+    }
+
+    fn copilot(remaining: i64) -> CopilotQuota {
+        CopilotQuota::fetched(crate::services::quota::copilot_usage_fixture(
+            300, remaining,
+        ))
+    }
+
+    fn credits_left(raw: &QuotaRaw) -> Option<i64> {
+        let usage = raw.as_copilot()?.usage.as_ref()?;
+        Some(usage.quota_snapshots.premium_interactions.remaining)
+    }
+
+    /// Copilot 账号的额度和别的官方账号一样受刷新入口约束：开了「只手动查询额度」时自动
+    /// 触发的（卡片轮询、托盘悬停、托盘面板）不发请求，给现有快照或标明没查过；手动刷新
+    /// 照常查。确定性的报错换成带类别的失败占位，瞬时的报错留着上一次查到的用量。
+    #[tokio::test]
+    async fn copilot_account_quota_follows_policy_and_failure_rules() {
+        let store = QuotaStore::new();
+        let fetcher = Fetcher::new();
+        let key = copilot_account();
+        assert!(QuotaRequest::new(key.clone()).queries_official_api());
+
+        let blocked = fetcher
+            .run(
+                &store,
+                true,
+                &key,
+                Duration::ZERO,
+                QuotaTrigger::Auto,
+                Ok(copilot(180).into()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fetcher.calls(), 0, "只手动：自动触发不发请求");
+        assert!(blocked.absent && !blocked.fetched);
+        assert_eq!(blocked.raw.shape(), QuotaShape::Copilot);
+        assert!(!store.contains(&key));
+
+        let manual = fetcher
+            .run(
+                &store,
+                true,
+                &key,
+                Duration::ZERO,
+                QuotaTrigger::Manual,
+                Ok(copilot(180).into()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fetcher.calls(), 1, "手动刷新不受这个开关限制");
+        assert_eq!(credits_left(&manual.raw), Some(180));
+        assert_eq!(manual.written, vec![key.clone()]);
+
+        let reused = fetcher
+            .run(
+                &store,
+                true,
+                &key,
+                Duration::ZERO,
+                QuotaTrigger::Auto,
+                Ok(copilot(10).into()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fetcher.calls(), 1);
+        assert!(!reused.absent && !reused.fetched);
+        assert_eq!(credits_left(&reused.raw), Some(180), "给的是现有快照");
+
+        // 没开只手动：自动触发照常查。瞬时报错原样返回，用量留着
+        let transient = fetcher
+            .run(
+                &store,
+                false,
+                &key,
+                Duration::ZERO,
+                QuotaTrigger::Auto,
+                Err(QuotaFetchError::transient("timed out")),
+            )
+            .await;
+        assert_eq!(fetcher.calls(), 2);
+        assert_eq!(transient.unwrap_err().kind, QuotaFailureKind::Transient);
+        let entry = store.get(&key).unwrap();
+        assert_eq!(entry.failure(), Some(QuotaFailureKind::Transient));
+        assert_eq!(entry.shown().and_then(credits_left), Some(180));
+
+        // 确定性的报错：带类别的失败占位，旧用量不再留
+        let expired = fetcher
+            .run(
+                &store,
+                false,
+                &key,
+                Duration::ZERO,
+                QuotaTrigger::Auto,
+                Err(QuotaFetchError::login_expired("token rejected")),
+            )
+            .await
+            .unwrap();
+        assert!(expired.fetched && !expired.raw.success());
+        assert_eq!(classify(&expired.raw), Some(QuotaFailureKind::LoginExpired));
+        assert_eq!(
+            store.get(&key).unwrap().failure(),
+            Some(QuotaFailureKind::LoginExpired)
+        );
     }
 
     /// 取数函数：数一数被调了几次，每次给出 `result`。
@@ -997,6 +1107,7 @@ mod tests {
         match shape {
             QuotaShape::Script => Some(script(true).into()),
             QuotaShape::Subscription => Some(good("cached").into()),
+            QuotaShape::Copilot => Some(copilot(180).into()),
             QuotaShape::Codebuddy | QuotaShape::Workbuddy => None,
         }
     }
@@ -1007,7 +1118,7 @@ mod tests {
     #[test]
     fn existing_snapshot_is_a_failure_once_the_last_good_data_has_expired() {
         let now = now_millis();
-        for key in [third_party(), official()] {
+        for key in [third_party(), official(), copilot_account()] {
             let good = good_of(key.shape()).unwrap();
             let store = QuotaStore::new();
 

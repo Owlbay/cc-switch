@@ -1,19 +1,22 @@
 import type { ReactNode } from "react";
 import type { TFunction } from "i18next";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
 const copilotGetUsageForAccount = vi.hoisted(() => vi.fn());
+const copilotGetUsage = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/api/copilot", () => ({
-  copilotGetUsage: vi.fn(),
+  copilotGetUsage,
   copilotGetUsageForAccount,
 }));
 
 import {
   copilotPlanLabel,
+  copilotQuotaFromUsage,
+  copilotQuotaKey,
   useCopilotQuota,
   type CopilotQuotaTier,
 } from "@/lib/query/copilot";
@@ -117,6 +120,61 @@ describe("useCopilotQuota", () => {
 
     expect(result.current.data!.tiers.map((tier) => tier.name)).toEqual([
       "premium",
+    ]);
+  });
+});
+
+// Copilot 额度和别的官方账号额度一样经 useQuotaQuery 发请求：每次带上是谁发起的，后端的
+// 统一刷新入口据此决定要不要真的去查
+describe("useCopilotQuota goes through the quota refresh entry", () => {
+  const usage = {
+    copilot_plan: "individual",
+    access_type_sku: "monthly_subscriber_quota",
+    quota_reset_date: "2026-12-01",
+    quota_snapshots: {
+      premium_interactions: detail(300, 180),
+      completions: detail(0, 0, true),
+      chat: detail(0, 0, true),
+    },
+  };
+
+  it("tells the backend who asked: auto on its own, manual on a refresh click", async () => {
+    copilotGetUsageForAccount.mockReset().mockResolvedValue(usage);
+    copilotGetUsage.mockReset().mockResolvedValue(usage);
+
+    const bound = renderHook(() => useCopilotQuota("acc"), { wrapper });
+    await waitFor(() => expect(bound.result.current.data).toBeDefined());
+    expect(copilotGetUsageForAccount).toHaveBeenLastCalledWith("acc", "auto");
+    await act(async () => {
+      await bound.result.current.refetch();
+    });
+    expect(copilotGetUsageForAccount).toHaveBeenLastCalledWith("acc", "manual");
+
+    // 没绑账号：授权中心的默认账号
+    const unbound = renderHook(() => useCopilotQuota(null), { wrapper });
+    await waitFor(() => expect(unbound.result.current.data).toBeDefined());
+    expect(copilotGetUsage).toHaveBeenLastCalledWith("auto");
+  });
+
+  it("shares one cache entry between a card and the Auth Center row", () => {
+    expect(copilotQuotaKey("acc")).toEqual(["copilot", "quota", "acc"]);
+    expect(copilotQuotaKey(null)).toEqual(["copilot", "quota", "default"]);
+  });
+
+  it("turns raw usage into the same quota whether it came from the command or an event", () => {
+    const quota = copilotQuotaFromUsage(usage, 42);
+    expect(quota).toMatchObject({
+      success: true,
+      plan: "Pro",
+      resetDate: "2026-12-01",
+      queriedAt: 42,
+    });
+    expect(quota.tiers).toEqual([
+      expect.objectContaining({
+        name: "premium",
+        utilization: 40,
+        included: true,
+      }),
     ]);
   });
 });

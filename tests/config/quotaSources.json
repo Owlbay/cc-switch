@@ -5,6 +5,7 @@
       "copilotDefaultAccount": null,
       "xaiDefaultAccount": null,
       "copilotCliAccount": null,
+      "copilotCliLogin": null,
       "agyCanSwitch": true
     },
     "signedIn": {
@@ -12,6 +13,7 @@
       "copilotDefaultAccount": "gh-default",
       "xaiDefaultAccount": "xai-default",
       "copilotCliAccount": "gh-cli",
+      "copilotCliLogin": "octo",
       "agyCanSwitch": true
     },
     "signedOutNoAgySwitch": {
@@ -19,6 +21,7 @@
       "copilotDefaultAccount": null,
       "xaiDefaultAccount": null,
       "copilotCliAccount": null,
+      "copilotCliLogin": null,
       "agyCanSwitch": false
     }
   },
@@ -41,6 +44,9 @@
           }
         },
         "category": "custom"
+      },
+      "official": {
+        "claude": false
       },
       "sources": {
         "claude": {
@@ -67,6 +73,9 @@
           }
         },
         "category": "custom"
+      },
+      "official": {
+        "claude": false
       },
       "sources": {
         "claude": {
@@ -116,6 +125,9 @@
         },
         "category": "custom"
       },
+      "official": {
+        "claude": false
+      },
       "sources": {
         "claude": {
           "signedOut": {
@@ -128,7 +140,7 @@
               "kind": "copilot",
               "accountId": null
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           },
           "signedIn": {
             "key": {
@@ -140,7 +152,7 @@
               "kind": "copilot",
               "accountId": null
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           }
         }
       }
@@ -163,6 +175,9 @@
           }
         },
         "category": "custom"
+      },
+      "official": {
+        "claude": false
       },
       "sources": {
         "claude": {
@@ -212,6 +227,9 @@
         },
         "category": "custom"
       },
+      "official": {
+        "claude": false
+      },
       "sources": {
         "claude": {
           "signedOut": {
@@ -250,6 +268,9 @@
         },
         "meta": {},
         "category": "official"
+      },
+      "official": {
+        "agy": true
       },
       "sources": {
         "agy": {
@@ -305,6 +326,9 @@
         },
         "category": "official"
       },
+      "official": {
+        "claude": true
+      },
       "sources": {
         "claude": {
           "signedOut": null,
@@ -330,6 +354,9 @@
           }
         },
         "category": "official"
+      },
+      "official": {
+        "claude": true
       },
       "sources": {
         "claude": {
@@ -373,6 +400,9 @@
         },
         "category": "official"
       },
+      "official": {
+        "claude": true
+      },
       "sources": {
         "claude": {
           "signedOut": {
@@ -409,6 +439,9 @@
         "meta": {},
         "category": "official"
       },
+      "official": {
+        "codex": true
+      },
       "sources": {
         "codex": {
           "signedOut": null,
@@ -433,6 +466,9 @@
         },
         "category": "official"
       },
+      "official": {
+        "grokbuild": true
+      },
       "sources": {
         "grokbuild": {
           "signedOut": null,
@@ -456,6 +492,9 @@
           }
         },
         "category": "official"
+      },
+      "official": {
+        "grokbuild": true
       },
       "sources": {
         "grokbuild": {
@@ -495,6 +534,9 @@
         "meta": {},
         "category": "official"
       },
+      "official": {
+        "codex": true
+      },
       "sources": {
         "codex": {
           "signedOut": null,
@@ -514,6 +556,9 @@
           "providerType": "codex_oauth"
         },
         "category": "official"
+      },
+      "official": {
+        "codex": true
       },
       "sources": {
         "codex": {
@@ -539,6 +584,9 @@
         },
         "category": "official"
       },
+      "official": {
+        "agy": true
+      },
       "sources": {
         "agy": {
           "signedOut": null,
@@ -563,6 +611,9 @@
           }
         },
         "category": "official"
+      },
+      "official": {
+        "agy": true
       },
       "sources": {
         "agy": {
@@ -613,6 +664,9 @@
         },
         "category": "third_party"
       },
+      "official": {
+        "claude": false
+      },
       "sources": {
         "claude": {
           "signedOut": {
@@ -621,7 +675,7 @@
               "kind": "codexAccount",
               "accountId": null
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           },
           "signedIn": {
             "key": {
@@ -633,7 +687,7 @@
               "kind": "codexAccount",
               "accountId": null
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           }
         }
       }
@@ -649,6 +703,9 @@
           "config": "base_url = \"https://api.deepseek.com\""
         },
         "meta": {}
+      },
+      "official": {
+        "codex": false
       },
       "sources": {
         "codex": {
@@ -681,6 +738,9 @@
         },
         "meta": {}
       },
+      "official": {
+        "agy": false
+      },
       "sources": {
         "agy": {
           "signedOut": null,
@@ -706,6 +766,10 @@
         },
         "meta": {}
       },
+      "official": {
+        "agy": false,
+        "gemini": false
+      },
       "sources": {
         "agy": {
           "signedOut": null,
@@ -728,6 +792,9 @@
           }
         },
         "meta": {}
+      },
+      "official": {
+        "agy": true
       },
       "sources": {
         "agy": {
@@ -782,6 +849,9 @@
         },
         "category": "official"
       },
+      "official": {
+        "codex": true
+      },
       "sources": {
         "codex": {
           "signedOut": {
@@ -828,6 +898,9 @@
           }
         },
         "category": "official"
+      },
+      "official": {
+        "codex": true
       },
       "sources": {
         "codex": {
@@ -883,6 +956,9 @@
         },
         "category": "official"
       },
+      "official": {
+        "codex": true
+      },
       "sources": {
         "codex": {
           "signedOut": null,
@@ -914,6 +990,9 @@
           }
         },
         "category": "official"
+      },
+      "official": {
+        "codex": true
       },
       "sources": {
         "codex": {
@@ -967,6 +1046,9 @@
         },
         "category": "official"
       },
+      "official": {
+        "codex": true
+      },
       "sources": {
         "codex": {
           "signedOut": null,
@@ -990,6 +1072,9 @@
           }
         },
         "category": "official"
+      },
+      "official": {
+        "codex": true
       },
       "sources": {
         "codex": {
@@ -1039,6 +1124,10 @@
         },
         "category": "third_party"
       },
+      "official": {
+        "claude": false,
+        "claude-desktop": false
+      },
       "sources": {
         "claude": {
           "signedOut": {
@@ -1051,7 +1140,7 @@
               "kind": "codexAccount",
               "accountId": "account-long"
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           },
           "signedIn": {
             "key": {
@@ -1063,7 +1152,7 @@
               "kind": "codexAccount",
               "accountId": "account-long"
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           }
         },
         "claude-desktop": {
@@ -1077,7 +1166,7 @@
               "kind": "codexAccount",
               "accountId": "account-long"
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           },
           "signedIn": {
             "key": {
@@ -1089,7 +1178,7 @@
               "kind": "codexAccount",
               "accountId": "account-long"
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           }
         }
       }
@@ -1109,6 +1198,9 @@
           }
         },
         "category": "official"
+      },
+      "official": {
+        "agy": true
       },
       "sources": {
         "agy": {
@@ -1167,6 +1259,9 @@
         },
         "category": "official"
       },
+      "official": {
+        "codex": true
+      },
       "sources": {
         "codex": {
           "signedOut": {
@@ -1215,6 +1310,9 @@
         },
         "category": "third_party"
       },
+      "official": {
+        "claude": false
+      },
       "sources": {
         "claude": {
           "signedOut": {
@@ -1227,7 +1325,7 @@
               "kind": "codexAccount",
               "accountId": "deleted-account"
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           },
           "signedIn": {
             "key": {
@@ -1239,7 +1337,7 @@
               "kind": "codexAccount",
               "accountId": "deleted-account"
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           }
         }
       }
@@ -1265,6 +1363,9 @@
           }
         },
         "category": "official"
+      },
+      "official": {
+        "agy": true
       },
       "sources": {
         "agy": {
@@ -1320,6 +1421,9 @@
           }
         },
         "category": "official"
+      },
+      "official": {
+        "claude": true
       },
       "sources": {
         "claude": {
@@ -1372,6 +1476,9 @@
         },
         "category": "official"
       },
+      "official": {
+        "claude": true
+      },
       "sources": {
         "claude": {
           "signedOut": null,
@@ -1394,6 +1501,9 @@
           }
         },
         "category": "official"
+      },
+      "official": {
+        "grokbuild": true
       },
       "sources": {
         "grokbuild": {
@@ -1447,6 +1557,9 @@
         },
         "category": "official"
       },
+      "official": {
+        "grokbuild": true
+      },
       "sources": {
         "grokbuild": {
           "signedOut": {
@@ -1497,6 +1610,9 @@
           }
         },
         "category": "official"
+      },
+      "official": {
+        "grokbuild": true
       },
       "sources": {
         "grokbuild": {
@@ -1526,6 +1642,9 @@
         },
         "category": "official"
       },
+      "official": {
+        "grokbuild": true
+      },
       "sources": {
         "grokbuild": {
           "signedOut": null,
@@ -1550,6 +1669,9 @@
         },
         "category": "official"
       },
+      "official": {
+        "claude": true
+      },
       "sources": {
         "claude": {
           "signedOut": null,
@@ -1566,6 +1688,10 @@
           "providerType": "github_copilot"
         }
       },
+      "official": {
+        "claude": true,
+        "codex": true
+      },
       "sources": {
         "claude": {
           "signedOut": {
@@ -1578,7 +1704,7 @@
               "kind": "copilot",
               "accountId": null
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           },
           "signedIn": {
             "key": {
@@ -1590,7 +1716,7 @@
               "kind": "copilot",
               "accountId": null
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           }
         },
         "codex": {
@@ -1604,7 +1730,7 @@
               "kind": "copilot",
               "accountId": null
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           },
           "signedIn": {
             "key": {
@@ -1616,7 +1742,7 @@
               "kind": "copilot",
               "accountId": null
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           }
         }
       }
@@ -1635,6 +1761,9 @@
           }
         }
       },
+      "official": {
+        "claude": true
+      },
       "sources": {
         "claude": {
           "signedOut": {
@@ -1647,7 +1776,7 @@
               "kind": "copilot",
               "accountId": "gh-1"
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           },
           "signedIn": {
             "key": {
@@ -1659,7 +1788,7 @@
               "kind": "copilot",
               "accountId": "gh-1"
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           }
         }
       }
@@ -1682,6 +1811,9 @@
         },
         "category": "official"
       },
+      "official": {
+        "copilot": true
+      },
       "sources": {
         "copilot": {
           "signedOut": {
@@ -1691,9 +1823,11 @@
               "accountId": "gh-1"
             },
             "display": {
-              "kind": "copilotCli"
+              "kind": "copilotCli",
+              "accountId": "gh-1",
+              "cliLogin": null
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           },
           "signedIn": {
             "key": {
@@ -1702,9 +1836,11 @@
               "accountId": "gh-1"
             },
             "display": {
-              "kind": "copilotCli"
+              "kind": "copilotCli",
+              "accountId": "gh-1",
+              "cliLogin": null
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           }
         }
       }
@@ -1728,14 +1864,19 @@
         },
         "category": "official"
       },
+      "official": {
+        "copilot": true
+      },
       "sources": {
         "copilot": {
           "signedOut": {
             "key": null,
             "display": {
-              "kind": "copilotCli"
+              "kind": "copilotCli",
+              "accountId": null,
+              "cliLogin": null
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           },
           "signedIn": {
             "key": {
@@ -1744,9 +1885,11 @@
               "accountId": "gh-cli"
             },
             "display": {
-              "kind": "copilotCli"
+              "kind": "copilotCli",
+              "accountId": "gh-cli",
+              "cliLogin": null
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           }
         }
       }
@@ -1771,6 +1914,10 @@
         },
         "category": "third_party"
       },
+      "official": {
+        "claude": false,
+        "codex": true
+      },
       "sources": {
         "claude": {
           "signedOut": {
@@ -1783,7 +1930,7 @@
               "kind": "xaiAccount",
               "accountId": null
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           },
           "signedIn": {
             "key": {
@@ -1795,7 +1942,7 @@
               "kind": "xaiAccount",
               "accountId": null
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           }
         },
         "codex": {
@@ -1809,7 +1956,7 @@
               "kind": "xaiAccount",
               "accountId": null
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           },
           "signedIn": {
             "key": {
@@ -1821,7 +1968,7 @@
               "kind": "xaiAccount",
               "accountId": null
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           }
         }
       }
@@ -1840,6 +1987,9 @@
         },
         "category": "third_party"
       },
+      "official": {
+        "claude": false
+      },
       "sources": {
         "claude": {
           "signedOut": {
@@ -1848,7 +1998,7 @@
               "kind": "xaiAccount",
               "accountId": null
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           },
           "signedIn": {
             "key": {
@@ -1860,7 +2010,7 @@
               "kind": "xaiAccount",
               "accountId": null
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           }
         }
       }
@@ -1885,6 +2035,9 @@
         },
         "category": "third_party"
       },
+      "official": {
+        "claude": false
+      },
       "sources": {
         "claude": {
           "signedOut": {
@@ -1897,7 +2050,7 @@
               "kind": "codexAccount",
               "accountId": null
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           },
           "signedIn": {
             "key": {
@@ -1909,7 +2062,7 @@
               "kind": "codexAccount",
               "accountId": null
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           }
         }
       }
@@ -1928,6 +2081,9 @@
         },
         "category": "official"
       },
+      "official": {
+        "workbuddy": true
+      },
       "sources": {
         "workbuddy": {
           "signedOut": {
@@ -1937,9 +2093,10 @@
               "accountId": "wb-1"
             },
             "display": {
-              "kind": "workbuddy"
+              "kind": "workbuddy",
+              "accountId": "wb-1"
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           },
           "signedIn": {
             "key": {
@@ -1948,9 +2105,10 @@
               "accountId": "wb-1"
             },
             "display": {
-              "kind": "workbuddy"
+              "kind": "workbuddy",
+              "accountId": "wb-1"
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 5
           }
         }
       }
@@ -1969,6 +2127,9 @@
         },
         "category": "official"
       },
+      "official": {
+        "codebuddy": true
+      },
       "sources": {
         "codebuddy": {
           "signedOut": {
@@ -1981,7 +2142,7 @@
               "kind": "codebuddy",
               "accountId": "cb-1"
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 0
           },
           "signedIn": {
             "key": {
@@ -1993,8 +2154,892 @@
               "kind": "codebuddy",
               "accountId": "cb-1"
             },
-            "autoQueryMinutes": null
+            "autoQueryMinutes": 0
           }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "xai-grok",
+        "name": "xai-grok",
+        "settingsConfig": {
+          "env": {}
+        },
+        "meta": {
+          "providerType": "xai_oauth"
+        },
+        "category": "third_party"
+      },
+      "official": {
+        "claude": true
+      },
+      "sources": {
+        "claude": {
+          "signedOut": {
+            "key": null,
+            "display": {
+              "kind": "xaiAccount",
+              "accountId": null
+            },
+            "autoQueryMinutes": 5
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "xai",
+              "accountId": "xai-default"
+            },
+            "display": {
+              "kind": "xaiAccount",
+              "accountId": null
+            },
+            "autoQueryMinutes": 5
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "xai-grok",
+        "name": "xai-grok",
+        "settingsConfig": {
+          "env": {}
+        },
+        "meta": {
+          "providerType": "xai_oauth",
+          "authBinding": {
+            "source": "managed_account",
+            "authProvider": "xai_oauth",
+            "accountId": "xai-1"
+          }
+        },
+        "category": "third_party"
+      },
+      "official": {
+        "claude": true
+      },
+      "sources": {
+        "claude": {
+          "signedOut": {
+            "key": {
+              "kind": "account",
+              "service": "xai",
+              "accountId": "xai-1"
+            },
+            "display": {
+              "kind": "xaiAccount",
+              "accountId": "xai-1"
+            },
+            "autoQueryMinutes": 5
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "xai",
+              "accountId": "xai-1"
+            },
+            "display": {
+              "kind": "xaiAccount",
+              "accountId": "xai-1"
+            },
+            "autoQueryMinutes": 5
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "xai-grok",
+        "name": "xai-grok",
+        "settingsConfig": {
+          "env": {}
+        },
+        "meta": {
+          "providerType": "xai_oauth",
+          "authBinding": {
+            "source": "managed_account",
+            "authProvider": "xai_oauth",
+            "accountId": "deleted-account"
+          }
+        },
+        "category": "third_party"
+      },
+      "official": {
+        "claude": true
+      },
+      "sources": {
+        "claude": {
+          "signedOut": {
+            "key": {
+              "kind": "account",
+              "service": "xai",
+              "accountId": "deleted-account"
+            },
+            "display": {
+              "kind": "xaiAccount",
+              "accountId": "deleted-account"
+            },
+            "autoQueryMinutes": 5
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "xai",
+              "accountId": "deleted-account"
+            },
+            "display": {
+              "kind": "xaiAccount",
+              "accountId": "deleted-account"
+            },
+            "autoQueryMinutes": 5
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "xai-grok",
+        "name": "xai-grok",
+        "settingsConfig": {
+          "env": {}
+        },
+        "meta": {
+          "providerType": "xai_oauth",
+          "authBinding": {
+            "source": "managed_account",
+            "authProvider": "xai_oauth",
+            "accountId": "xai-1"
+          },
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "templateType": "github_copilot"
+          }
+        },
+        "category": "third_party"
+      },
+      "official": {
+        "claude": true
+      },
+      "sources": {
+        "claude": {
+          "signedOut": {
+            "key": {
+              "kind": "provider",
+              "app": "claude",
+              "providerId": "xai-grok"
+            },
+            "display": {
+              "kind": "copilot",
+              "accountId": null
+            },
+            "autoQueryMinutes": 5
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "copilot",
+              "accountId": "gh-default"
+            },
+            "display": {
+              "kind": "copilot",
+              "accountId": null
+            },
+            "autoQueryMinutes": 5
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "plain",
+        "name": "plain",
+        "settingsConfig": {},
+        "meta": null,
+        "category": "custom"
+      },
+      "official": {
+        "claude": true
+      },
+      "sources": {
+        "claude": {
+          "signedOut": null,
+          "signedIn": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "codebuddy-official-1",
+        "name": "codebuddy-official-1",
+        "settingsConfig": {},
+        "meta": {
+          "authBinding": {
+            "source": "managed_account",
+            "authProvider": "codebuddy_oauth",
+            "accountId": "1@www.codebuddy.cn"
+          }
+        },
+        "category": "official"
+      },
+      "official": {
+        "codebuddy": true
+      },
+      "sources": {
+        "codebuddy": {
+          "signedOut": {
+            "key": {
+              "kind": "account",
+              "service": "codebuddy",
+              "accountId": "1@www.codebuddy.cn"
+            },
+            "display": {
+              "kind": "codebuddy",
+              "accountId": "1@www.codebuddy.cn"
+            },
+            "autoQueryMinutes": 0
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "codebuddy",
+              "accountId": "1@www.codebuddy.cn"
+            },
+            "display": {
+              "kind": "codebuddy",
+              "accountId": "1@www.codebuddy.cn"
+            },
+            "autoQueryMinutes": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "codebuddy-official-1",
+        "name": "codebuddy-official-1",
+        "settingsConfig": {},
+        "meta": {
+          "authBinding": {
+            "source": "managed_account",
+            "authProvider": "codebuddy_oauth",
+            "accountId": "9@www.codebuddy.ai"
+          }
+        },
+        "category": "official"
+      },
+      "official": {
+        "codebuddy": true
+      },
+      "sources": {
+        "codebuddy": {
+          "signedOut": {
+            "key": {
+              "kind": "account",
+              "service": "codebuddy",
+              "accountId": "9@www.codebuddy.ai"
+            },
+            "display": {
+              "kind": "codebuddy",
+              "accountId": "9@www.codebuddy.ai"
+            },
+            "autoQueryMinutes": 0
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "codebuddy",
+              "accountId": "9@www.codebuddy.ai"
+            },
+            "display": {
+              "kind": "codebuddy",
+              "accountId": "9@www.codebuddy.ai"
+            },
+            "autoQueryMinutes": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "glm-4.6",
+        "name": "glm-4.6",
+        "settingsConfig": {
+          "id": "glm-4.6",
+          "url": "https://example.com"
+        },
+        "meta": null,
+        "category": "custom"
+      },
+      "official": {
+        "codebuddy": false
+      },
+      "sources": {
+        "codebuddy": {
+          "signedOut": null,
+          "signedIn": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "usage-provider",
+        "name": "usage-provider",
+        "settingsConfig": {
+          "env": {
+            "ANTHROPIC_BASE_URL": "https://example.com"
+          }
+        },
+        "meta": {
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "autoQueryInterval": 1
+          }
+        },
+        "category": "custom"
+      },
+      "official": {
+        "claude": false,
+        "opencode": false
+      },
+      "sources": {
+        "claude": {
+          "signedOut": {
+            "key": {
+              "kind": "provider",
+              "app": "claude",
+              "providerId": "usage-provider"
+            },
+            "display": {
+              "kind": "script",
+              "multiPlan": true
+            },
+            "autoQueryMinutes": 1
+          },
+          "signedIn": {
+            "key": {
+              "kind": "provider",
+              "app": "claude",
+              "providerId": "usage-provider"
+            },
+            "display": {
+              "kind": "script",
+              "multiPlan": true
+            },
+            "autoQueryMinutes": 1
+          }
+        },
+        "opencode": {
+          "signedOut": {
+            "key": {
+              "kind": "provider",
+              "app": "opencode",
+              "providerId": "usage-provider"
+            },
+            "display": {
+              "kind": "script",
+              "multiPlan": true
+            },
+            "autoQueryMinutes": 1
+          },
+          "signedIn": {
+            "key": {
+              "kind": "provider",
+              "app": "opencode",
+              "providerId": "usage-provider"
+            },
+            "display": {
+              "kind": "script",
+              "multiPlan": true
+            },
+            "autoQueryMinutes": 1
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "usage-provider",
+        "name": "usage-provider",
+        "settingsConfig": {
+          "env": {
+            "ANTHROPIC_BASE_URL": "https://example.com"
+          }
+        },
+        "meta": {
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "autoQueryInterval": 0
+          }
+        },
+        "category": "custom"
+      },
+      "official": {
+        "claude": false
+      },
+      "sources": {
+        "claude": {
+          "signedOut": {
+            "key": {
+              "kind": "provider",
+              "app": "claude",
+              "providerId": "usage-provider"
+            },
+            "display": {
+              "kind": "script",
+              "multiPlan": true
+            },
+            "autoQueryMinutes": 0
+          },
+          "signedIn": {
+            "key": {
+              "kind": "provider",
+              "app": "claude",
+              "providerId": "usage-provider"
+            },
+            "display": {
+              "kind": "script",
+              "multiPlan": true
+            },
+            "autoQueryMinutes": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "usage-provider",
+        "name": "usage-provider",
+        "settingsConfig": {
+          "env": {
+            "ANTHROPIC_BASE_URL": "https://example.com"
+          }
+        },
+        "meta": {
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": ""
+          }
+        },
+        "category": "custom"
+      },
+      "official": {
+        "claude": false
+      },
+      "sources": {
+        "claude": {
+          "signedOut": {
+            "key": {
+              "kind": "provider",
+              "app": "claude",
+              "providerId": "usage-provider"
+            },
+            "display": {
+              "kind": "script",
+              "multiPlan": true
+            },
+            "autoQueryMinutes": 0
+          },
+          "signedIn": {
+            "key": {
+              "kind": "provider",
+              "app": "claude",
+              "providerId": "usage-provider"
+            },
+            "display": {
+              "kind": "script",
+              "multiPlan": true
+            },
+            "autoQueryMinutes": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "usage-provider",
+        "name": "usage-provider",
+        "settingsConfig": {
+          "env": {
+            "ANTHROPIC_BASE_URL": "https://example.com"
+          }
+        },
+        "meta": {
+          "usage_script": {
+            "enabled": false,
+            "language": "javascript",
+            "code": "",
+            "autoQueryInterval": 1
+          }
+        },
+        "category": "custom"
+      },
+      "official": {
+        "claude": false
+      },
+      "sources": {
+        "claude": {
+          "signedOut": null,
+          "signedIn": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "managed:kimi-code",
+        "name": "managed:kimi-code",
+        "settingsConfig": {
+          "provider": {
+            "type": "kimi",
+            "oauth": {
+              "storage": "file",
+              "key": "oauth/kimi-code"
+            }
+          }
+        },
+        "meta": {},
+        "category": "official"
+      },
+      "official": {
+        "kimi": true
+      },
+      "sources": {
+        "kimi": {
+          "signedOut": {
+            "key": {
+              "kind": "account",
+              "service": "kimi",
+              "accountId": "managed:kimi-code"
+            },
+            "display": {
+              "kind": "kimi",
+              "accountId": "managed:kimi-code"
+            },
+            "autoQueryMinutes": 5
+          },
+          "signedIn": {
+            "key": {
+              "kind": "account",
+              "service": "kimi",
+              "accountId": "managed:kimi-code"
+            },
+            "display": {
+              "kind": "kimi",
+              "accountId": "managed:kimi-code"
+            },
+            "autoQueryMinutes": 5
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "kimi-relay",
+        "name": "kimi-relay",
+        "settingsConfig": {
+          "provider": {
+            "type": "openai",
+            "base_url": "https://relay.example",
+            "api_key": "sk"
+          }
+        },
+        "meta": {
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "templateType": "balance"
+          }
+        }
+      },
+      "official": {
+        "kimi": false
+      },
+      "sources": {
+        "kimi": {
+          "signedOut": {
+            "key": {
+              "kind": "provider",
+              "app": "kimi",
+              "providerId": "kimi-relay"
+            },
+            "display": {
+              "kind": "script",
+              "multiPlan": true
+            },
+            "autoQueryMinutes": 0
+          },
+          "signedIn": {
+            "key": {
+              "kind": "provider",
+              "app": "kimi",
+              "providerId": "kimi-relay"
+            },
+            "display": {
+              "kind": "script",
+              "multiPlan": true
+            },
+            "autoQueryMinutes": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "claude-no-category",
+        "name": "claude-no-category",
+        "settingsConfig": {
+          "env": {}
+        },
+        "meta": {}
+      },
+      "official": {
+        "claude": true
+      },
+      "sources": {
+        "claude": {
+          "signedOut": null,
+          "signedIn": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "claude-blank-base-url",
+        "name": "claude-blank-base-url",
+        "settingsConfig": {
+          "env": {
+            "ANTHROPIC_BASE_URL": "  "
+          }
+        },
+        "meta": {}
+      },
+      "official": {
+        "claude": true
+      },
+      "sources": {
+        "claude": {
+          "signedOut": null,
+          "signedIn": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "codex-no-category",
+        "name": "codex-no-category",
+        "settingsConfig": {
+          "auth": {
+            "OPENAI_API_KEY": ""
+          },
+          "config": ""
+        },
+        "meta": {}
+      },
+      "official": {
+        "codex": true
+      },
+      "sources": {
+        "codex": {
+          "signedOut": null,
+          "signedIn": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "codex-bearer-token",
+        "name": "codex-bearer-token",
+        "settingsConfig": {
+          "auth": {},
+          "config": "model_provider = \"x\"\n[model_providers.x]\nbase_url = \"https://x.example/v1\"\nexperimental_bearer_token = \"tok\"\n"
+        },
+        "meta": {}
+      },
+      "official": {
+        "codex": false
+      },
+      "sources": {
+        "codex": {
+          "signedOut": null,
+          "signedIn": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "google-login",
+        "name": "google-login",
+        "settingsConfig": {
+          "env": {}
+        },
+        "meta": {}
+      },
+      "official": {
+        "gemini": true,
+        "agy": true
+      },
+      "sources": {
+        "gemini": {
+          "signedOut": null,
+          "signedIn": null
+        },
+        "agy": {
+          "signedOut": {
+            "key": {
+              "kind": "clientLogin",
+              "app": "agy"
+            },
+            "display": {
+              "kind": "clientLogin"
+            },
+            "autoQueryMinutes": 0
+          },
+          "signedIn": {
+            "key": {
+              "kind": "clientLogin",
+              "app": "agy"
+            },
+            "display": {
+              "kind": "clientLogin"
+            },
+            "autoQueryMinutes": 0
+          },
+          "signedOutNoAgySwitch": {
+            "key": {
+              "kind": "clientLogin",
+              "app": "agy"
+            },
+            "display": {
+              "kind": "clientLogin"
+            },
+            "autoQueryMinutes": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "google-api-key",
+        "name": "google-api-key",
+        "settingsConfig": {
+          "env": {
+            "GEMINI_API_KEY": "k"
+          }
+        },
+        "meta": {}
+      },
+      "official": {
+        "gemini": false,
+        "agy": false
+      },
+      "sources": {
+        "gemini": {
+          "signedOut": null,
+          "signedIn": null
+        },
+        "agy": {
+          "signedOut": null,
+          "signedIn": null,
+          "signedOutNoAgySwitch": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "copilot-no-category",
+        "name": "copilot-no-category",
+        "settingsConfig": {
+          "env": {
+            "COPILOT_MODEL": "gpt-5"
+          }
+        },
+        "meta": {}
+      },
+      "official": {
+        "copilot": true
+      },
+      "sources": {
+        "copilot": {
+          "signedOut": null,
+          "signedIn": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "copilot-byok",
+        "name": "copilot-byok",
+        "settingsConfig": {
+          "provider": {
+            "type": "openai",
+            "baseUrl": "https://relay.example"
+          }
+        },
+        "meta": {}
+      },
+      "official": {
+        "copilot": false
+      },
+      "sources": {
+        "copilot": {
+          "signedOut": null,
+          "signedIn": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "copilot-legacy-byok",
+        "name": "copilot-legacy-byok",
+        "settingsConfig": {
+          "env": {
+            "COPILOT_PROVIDER_BASE_URL": "https://relay.example"
+          }
+        },
+        "meta": {}
+      },
+      "official": {
+        "copilot": false
+      },
+      "sources": {
+        "copilot": {
+          "signedOut": null,
+          "signedIn": null
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "no-category-elsewhere",
+        "name": "no-category-elsewhere",
+        "settingsConfig": {},
+        "meta": {}
+      },
+      "official": {
+        "grokbuild": false,
+        "opencode": false,
+        "claude-desktop": false
+      },
+      "sources": {
+        "grokbuild": {
+          "signedOut": null,
+          "signedIn": null
+        },
+        "opencode": {
+          "signedOut": null,
+          "signedIn": null
+        },
+        "claude-desktop": {
+          "signedOut": null,
+          "signedIn": null
         }
       }
     },
@@ -2017,6 +3062,9 @@
           }
         },
         "category": "third_party"
+      },
+      "official": {
+        "claude": false
       },
       "sources": {
         "claude": {

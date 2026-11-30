@@ -9,10 +9,13 @@ import { providerQuotaSourcesQueryOptions } from "@/lib/query/quotaSource";
 import type { Provider } from "@/types";
 import fixture from "../config/quotaSources.json";
 
-/** 后端解析出的额度来源；测试只关心卡片怎么画，仓库键留空。 */
+/**
+ * 后端解析出的额度来源；测试只关心卡片怎么画，仓库键留空。`autoQueryMinutes` 是后端给的
+ * 定时重查间隔，不传就是 0（不定时重查）。
+ */
 export const quotaSource = (
   display: QuotaDisplay,
-  autoQueryMinutes: number | null = null,
+  autoQueryMinutes = 0,
 ): ProviderQuotaSource => ({ key: null, display, autoQueryMinutes });
 
 /**

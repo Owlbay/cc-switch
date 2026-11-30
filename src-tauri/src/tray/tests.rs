@@ -421,33 +421,20 @@ fn copilot_proxy_without_usage_config_still_shows_quota_in_tray() {
     // 查的是官方账号接口：开了「只手动查询额度」时刷新入口不替它自动查
     assert!(queries_official_api(&AppType::Codex, &copilot, &runtime));
 
-    // 缓存里有 Copilot 结果时面板行 / 在用行都能读到
+    // 仓库里有这个账号的 Copilot 用量时面板行 / 在用行都能读到，画的是 Credits 那一行
     let cache = QuotaStore::new();
-    let result = UsageResult {
-        failure_kind: None,
-        success: true,
-        data: Some(vec![UsageData {
-            plan_name: Some("copilot_pro".to_string()),
-            remaining: Some(180.0),
-            total: Some(300.0),
-            used: Some(120.0),
-            unit: Some(COPILOT_UNIT_PREMIUM.to_string()),
-            is_valid: Some(true),
-            invalid_message: None,
-            extra: None,
-        }]),
-        error: None,
-    };
-    cache.seed(key, result.clone());
-    assert!(super::usage_view(
-        &cache,
-        &zh(),
-        &AppType::Codex,
-        &copilot,
-        "copilot",
-        &runtime
-    )
-    .is_some());
+    cache.seed(key, copilot_quota(300, 180));
+    assert_eq!(
+        title(super::usage_view(
+            &cache,
+            &zh(),
+            &AppType::Codex,
+            &copilot,
+            "copilot",
+            &runtime
+        )),
+        Some(("Credits 剩余 60%".to_string(), false))
+    );
 
     // 授权中心里一个 GitHub 账号都没有：不编账号 id，仍走 Copilot 查询路径、按供应商存
     assert_eq!(
@@ -462,7 +449,7 @@ fn copilot_proxy_without_usage_config_still_shows_quota_in_tray() {
     ));
     cache.seed(
         QuotaSourceKey::provider(AppType::Codex, "copilot".to_string()),
-        result,
+        copilot_quota(300, 180).into_usage_result(),
     );
     assert!(usage_view(&cache, &zh(), &AppType::Codex, &copilot, "copilot").is_some());
 }
@@ -688,6 +675,27 @@ fn transient_failures_keep_the_last_good_quota_and_definite_ones_show_at_once() 
         store.seed(key.clone(), failed(status.clone(), None));
         assert_eq!(view(&store), expected, "{status:?}");
     }
+}
+
+/// 托盘上一份结果画成什么：放进仓库再按键读出来，和托盘实际走的是同一条路
+/// （失败类别读条目上记的）。
+fn shown_view(texts: &TrayTexts, raw: impl Into<QuotaRaw>) -> Option<QuotaView> {
+    let store = QuotaStore::new();
+    let key = QuotaSourceKey::provider(AppType::Claude, "shown");
+    store.seed(key.clone(), raw);
+    cached_usage_view(&store, texts, Some(&key))
+}
+
+fn format_subscription_quota(texts: &TrayTexts, quota: &SubscriptionQuota) -> Option<QuotaView> {
+    shown_view(texts, quota.clone())
+}
+
+fn format_script_result(texts: &TrayTexts, result: &UsageResult) -> Option<QuotaView> {
+    shown_view(texts, result.clone())
+}
+
+fn copilot_quota(entitlement: i64, remaining: i64) -> CopilotQuota {
+    CopilotQuota::fetched(quota::copilot_usage_fixture(entitlement, remaining))
 }
 
 fn title(view: Option<QuotaView>) -> Option<(String, bool)> {
@@ -1023,6 +1031,71 @@ fn copilot_premium_requests_use_the_card_word() {
     assert_eq!(
         format_script_result(&zh(), &usage_result(true, vec![copilot(0.0, 0.0)])),
         None
+    );
+}
+
+/// Copilot 账号键下存的是 GitHub 的原始用量：托盘就地转成 Credits 一行，文字和上面脚本
+/// 形状那一行逐字相同；补全、聊天两项托盘不画。
+#[test]
+fn copilot_raw_usage_shows_the_same_credits_line() {
+    let account = account_key(QuotaAccountService::Copilot, "gh-1");
+    let view = |texts: &TrayTexts, quota: CopilotQuota| {
+        let store = QuotaStore::new();
+        store.seed(account.clone(), quota);
+        cached_usage_view(&store, texts, Some(&account))
+    };
+    let as_script = |texts: &TrayTexts, quota: CopilotQuota| {
+        format_script_result(texts, &quota.into_usage_result())
+    };
+    for (entitlement, remaining) in [(300, 180), (300, 30), (300, 0), (1500, 1499)] {
+        for texts in [zh(), en(), TrayTexts::from_language("ja")] {
+            let raw = view(&texts, copilot_quota(entitlement, remaining));
+            assert!(raw.is_some(), "{entitlement}/{remaining}");
+            assert_eq!(
+                title(raw.clone()),
+                title(as_script(&texts, copilot_quota(entitlement, remaining))),
+                "{entitlement}/{remaining}"
+            );
+            let Some(QuotaView::Lines(lines)) = raw else {
+                panic!("Copilot usage should render lines");
+            };
+            assert_eq!(lines.len(), 1, "只有 Credits 一行");
+        }
+    }
+    assert_eq!(
+        title(view(&zh(), copilot_quota(300, 180))),
+        Some(("Credits 剩余 60%".to_string(), false))
+    );
+    assert_eq!(
+        title(view(&zh(), copilot_quota(300, 30))),
+        Some(("Credits 剩余 10%".to_string(), true))
+    );
+    // Free 计划不含 Credits（总额 0）、接口给 -1：不显示
+    assert_eq!(view(&zh(), copilot_quota(0, 0)), None);
+    assert_eq!(view(&zh(), copilot_quota(-1, 0)), None);
+
+    // 没查到：按条目上记的类别说话，和别的形状一样
+    let failed = |error: quota::QuotaFetchError| {
+        let store = QuotaStore::new();
+        store.seed_fetch_error(account.clone(), &error);
+        cached_usage_view(&store, &zh(), Some(&account))
+    };
+    assert_eq!(failed(quota::QuotaFetchError::no_credentials("gone")), None);
+    assert_eq!(
+        failed(quota::QuotaFetchError::login_expired("rejected")),
+        Some(QuotaView::Failed(QuotaFailure::LoginExpired))
+    );
+    assert_eq!(
+        failed(quota::QuotaFetchError::config("HTTP 403")),
+        Some(QuotaView::Failed(QuotaFailure::Other))
+    );
+    // 瞬时失败：上一次查到的用量照常显示
+    let store = QuotaStore::new();
+    store.seed(account.clone(), copilot_quota(300, 180));
+    store.seed_error(account.clone(), "timed out");
+    assert_eq!(
+        title(cached_usage_view(&store, &zh(), Some(&account))),
+        Some(("Credits 剩余 60%".to_string(), false))
     );
 }
 

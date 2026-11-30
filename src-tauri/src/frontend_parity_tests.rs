@@ -207,10 +207,10 @@ mod quota_enums {
 
     fn shapes() -> Vec<QuotaShape> {
         use QuotaShape::*;
-        let all = vec![Subscription, Script, Codebuddy, Workbuddy];
+        let all = vec![Subscription, Script, Copilot, Codebuddy, Workbuddy];
         for shape in &all {
             match shape {
-                Subscription | Script | Codebuddy | Workbuddy => {}
+                Subscription | Script | Copilot | Codebuddy | Workbuddy => {}
             }
         }
         all
@@ -220,11 +220,14 @@ mod quota_enums {
         use QuotaDisplay::*;
         let id = || "a".to_string();
         let all = vec![
-            CopilotCli,
+            CopilotCli {
+                account_id: None,
+                cli_login: None,
+            },
             Copilot { account_id: None },
             CodexAccount { account_id: None },
             XaiAccount { account_id: None },
-            Workbuddy,
+            Workbuddy { account_id: None },
             Codebuddy { account_id: None },
             Kimi { account_id: id() },
             ClaudeAccount { account_id: id() },
@@ -234,11 +237,11 @@ mod quota_enums {
         ];
         for display in &all {
             match display {
-                CopilotCli
+                CopilotCli { .. }
                 | Copilot { .. }
                 | CodexAccount { .. }
                 | XaiAccount { .. }
-                | Workbuddy
+                | Workbuddy { .. }
                 | Codebuddy { .. }
                 | Kimi { .. }
                 | ClaudeAccount { .. }
@@ -346,6 +349,7 @@ fn backend_constants_match_shared_fixture() {
             crate::services::subscription::TIER_KIMI_MONTHLY_CODE,
         ],
         "quotaWarnBelowPercent": crate::tray::WARN_BELOW_PERCENT,
+        "quotaKeepLastGoodMs": crate::services::quota::KEEP_LAST_GOOD_MS,
         "exchangeRateCurrencies": crate::services::exchange_rates::TARGET_CURRENCIES,
         "customIcon": {
             "prefix": crate::services::provider::icon::CUSTOM_ICON_PREFIX,
@@ -409,6 +413,7 @@ mod quota_sources {
             copilot_default_account: None,
             xai_default_account: None,
             copilot_cli_account: None,
+            copilot_cli_login: None,
             agy_can_switch,
         };
         vec![
@@ -420,6 +425,7 @@ mod quota_sources {
                     copilot_default_account: Some("gh-default".into()),
                     xai_default_account: Some("xai-default".into()),
                     copilot_cli_account: Some("gh-cli".into()),
+                    copilot_cli_login: Some("octo".into()),
                     agy_can_switch: true,
                 },
                 false,
@@ -435,6 +441,7 @@ mod quota_sources {
             "copilotDefaultAccount": runtime.copilot_default_account,
             "xaiDefaultAccount": runtime.xai_default_account,
             "copilotCliAccount": runtime.copilot_cli_account,
+            "copilotCliLogin": runtime.copilot_cli_login,
             "agyCanSwitch": runtime.agy_can_switch,
         })
     }
@@ -786,6 +793,175 @@ mod quota_sources {
                 json!({}),
                 json!({"authBinding": binding(codebuddy, "cb-1")}),
             ),
+            // ── tests/components/ProviderCard.xaiAccount.test.tsx 里的 xAI OAuth 卡 ──
+            card(
+                &["claude"],
+                "xai-grok",
+                Some("third_party"),
+                json!({"env": {}}),
+                json!({"providerType": "xai_oauth"}),
+            ),
+            card(
+                &["claude"],
+                "xai-grok",
+                Some("third_party"),
+                json!({"env": {}}),
+                json!({"providerType": "xai_oauth", "authBinding": binding("xai_oauth", "xai-1")}),
+            ),
+            card(
+                &["claude"],
+                "xai-grok",
+                Some("third_party"),
+                json!({"env": {}}),
+                json!({"providerType": "xai_oauth", "authBinding": binding("xai_oauth", "deleted-account")}),
+            ),
+            // 旧数据里用量模板是 github_copilot 的 xAI OAuth 卡：先认成 Copilot 卡
+            card(
+                &["claude"],
+                "xai-grok",
+                Some("third_party"),
+                json!({"env": {}}),
+                json!({"providerType": "xai_oauth", "authBinding": binding("xai_oauth", "xai-1"), "usage_script": script(true, "github_copilot")}),
+            ),
+            // 同一个测试里不是 xAI OAuth 的普通卡
+            card(&["claude"], "plain", Some("custom"), json!({}), Value::Null),
+            // ── tests/components/ProviderCard.codebuddyOfficial.test.tsx 里的卡 ──
+            card(
+                &["codebuddy"],
+                "codebuddy-official-1",
+                Some("official"),
+                json!({}),
+                json!({"authBinding": binding(codebuddy, "1@www.codebuddy.cn")}),
+            ),
+            card(
+                &["codebuddy"],
+                "codebuddy-official-1",
+                Some("official"),
+                json!({}),
+                json!({"authBinding": binding(codebuddy, "9@www.codebuddy.ai")}),
+            ),
+            card(
+                &["codebuddy"],
+                "glm-4.6",
+                Some("custom"),
+                json!({"id": "glm-4.6", "url": "https://example.com"}),
+                Value::Null,
+            ),
+            // ── tests/components/UsagePolling.test.tsx 里的脚本额度卡 ──
+            card(
+                &["claude", "opencode"],
+                "usage-provider",
+                Some("custom"),
+                json!({"env": {"ANTHROPIC_BASE_URL": "https://example.com"}}),
+                json!({"usage_script": {"enabled": true, "language": "javascript", "code": "", "autoQueryInterval": 1}}),
+            ),
+            card(
+                &["claude"],
+                "usage-provider",
+                Some("custom"),
+                json!({"env": {"ANTHROPIC_BASE_URL": "https://example.com"}}),
+                json!({"usage_script": {"enabled": true, "language": "javascript", "code": "", "autoQueryInterval": 0}}),
+            ),
+            card(
+                &["claude"],
+                "usage-provider",
+                Some("custom"),
+                json!({"env": {"ANTHROPIC_BASE_URL": "https://example.com"}}),
+                json!({"usage_script": {"enabled": true, "language": "javascript", "code": ""}}),
+            ),
+            card(
+                &["claude"],
+                "usage-provider",
+                Some("custom"),
+                json!({"env": {"ANTHROPIC_BASE_URL": "https://example.com"}}),
+                json!({"usage_script": {"enabled": false, "language": "javascript", "code": "", "autoQueryInterval": 1}}),
+            ),
+            // ── Kimi：官方账号卡（账号就是供应商 id）与第三方卡 ──
+            card(
+                &["kimi"],
+                crate::kimi_config::OFFICIAL_PROVIDER_ID,
+                Some("official"),
+                json!({"provider": {"type": "kimi", "oauth": {"storage": "file", "key": "oauth/kimi-code"}}}),
+                json!({}),
+            ),
+            card(
+                &["kimi"],
+                "kimi-relay",
+                None,
+                json!({"provider": {"type": "openai", "base_url": "https://relay.example", "api_key": "sk"}}),
+                json!({"usage_script": script(true, "balance")}),
+            ),
+            // ── 「是不是官方卡」两边容易判岔的卡：没写 category，按配置认 ──
+            card(
+                &["claude"],
+                "claude-no-category",
+                None,
+                json!({"env": {}}),
+                json!({}),
+            ),
+            card(
+                &["claude"],
+                "claude-blank-base-url",
+                None,
+                json!({"env": {"ANTHROPIC_BASE_URL": "  "}}),
+                json!({}),
+            ),
+            card(
+                &["codex"],
+                "codex-no-category",
+                None,
+                json!({"auth": {"OPENAI_API_KEY": ""}, "config": ""}),
+                json!({}),
+            ),
+            card(
+                &["codex"],
+                "codex-bearer-token",
+                None,
+                json!({"auth": {}, "config": "model_provider = \"x\"\n[model_providers.x]\nbase_url = \"https://x.example/v1\"\nexperimental_bearer_token = \"tok\"\n"}),
+                json!({}),
+            ),
+            card(
+                &["gemini", "agy"],
+                "google-login",
+                None,
+                json!({"env": {}}),
+                json!({}),
+            ),
+            card(
+                &["gemini", "agy"],
+                "google-api-key",
+                None,
+                json!({"env": {"GEMINI_API_KEY": "k"}}),
+                json!({}),
+            ),
+            card(
+                &["copilot"],
+                "copilot-no-category",
+                None,
+                json!({"env": {"COPILOT_MODEL": "gpt-5"}}),
+                json!({}),
+            ),
+            card(
+                &["copilot"],
+                "copilot-byok",
+                None,
+                json!({"provider": {"type": "openai", "baseUrl": "https://relay.example"}}),
+                json!({}),
+            ),
+            card(
+                &["copilot"],
+                "copilot-legacy-byok",
+                None,
+                json!({"env": {"COPILOT_PROVIDER_BASE_URL": "https://relay.example"}}),
+                json!({}),
+            ),
+            card(
+                &["grokbuild", "opencode", "claude-desktop"],
+                "no-category-elsewhere",
+                None,
+                json!({}),
+                json!({}),
+            ),
             // ── 第三方余额：按供应商存，多套餐可展开 ──
             card(
                 &["claude"],
@@ -809,6 +985,16 @@ mod quota_sources {
             .map(|(apps, card)| {
                 let provider: Provider =
                     serde_json::from_value(card.clone()).expect("fixture card is a provider");
+                // 「是不是官方卡」用的是来源解析自己的判断（`is_official_card`），界面的
+                // `isOfficialCard` 要和它逐张一致
+                let official: Map<String, Value> = apps
+                    .iter()
+                    .map(|app| {
+                        let app_type = AppType::from_str(app).expect("fixture app");
+                        let official = quota::is_official_card(&app_type, &provider);
+                        (app.to_string(), json!(official))
+                    })
+                    .collect();
                 let sources: Map<String, Value> = apps
                     .into_iter()
                     .map(|app| {
@@ -824,7 +1010,7 @@ mod quota_sources {
                         (app.to_string(), Value::Object(by_runtime))
                     })
                     .collect();
-                json!({"provider": card, "sources": sources})
+                json!({"provider": card, "official": official, "sources": sources})
             })
             .collect();
         let runtimes: Map<String, Value> = runtimes

@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   resolveDisplayUsage,
   KEEP_LAST_GOOD_MS,
-  type LastGoodUsage,
+  type LastGoodSnapshot,
 } from "@/lib/query/queries";
 import type { UsageResult } from "@/types";
 import type { QuotaFailureKind } from "@/types/subscription";
@@ -41,7 +41,7 @@ describe("resolveDisplayUsage (keep-last-good)", () => {
   });
 
   it("瞬时失败 + 窗口内有上次成功：继续展示成功值，lastQueriedAt 指向成功时刻", () => {
-    const prev: LastGoodUsage = { data: ok(42), at: T0 };
+    const prev: LastGoodSnapshot<UsageResult> = { data: ok(42), at: T0 };
     const now = T0 + KEEP_LAST_GOOD_MS - 1; // 刚好仍在窗口内
     const r = resolveDisplayUsage(fail(), now, prev, now);
     expect(r.data).toBe(prev.data); // 展示的是上次成功
@@ -50,7 +50,7 @@ describe("resolveDisplayUsage (keep-last-good)", () => {
   });
 
   it("瞬时失败 + 上次成功已过期（>= 窗口）：展示失败本身", () => {
-    const prev: LastGoodUsage = { data: ok(42), at: T0 };
+    const prev: LastGoodSnapshot<UsageResult> = { data: ok(42), at: T0 };
     const now = T0 + KEEP_LAST_GOOD_MS; // 边界：恰好到 10 分钟即过期
     const failure = fail();
     const r = resolveDisplayUsage(failure, now, prev, now);
@@ -60,7 +60,7 @@ describe("resolveDisplayUsage (keep-last-good)", () => {
   });
 
   it("确定性失败（鉴权/空 key/未知供应商）：即使窗口内有上次成功也立即透出，并清空 lastGood", () => {
-    const prev: LastGoodUsage = { data: ok(42), at: T0 };
+    const prev: LastGoodSnapshot<UsageResult> = { data: ok(42), at: T0 };
     const now = T0 + 1000; // 远在窗口内
     for (const failure of [
       definite("Authentication failed (HTTP 401)"),
@@ -115,7 +115,7 @@ describe("resolveDisplayUsage (keep-last-good)", () => {
   });
 
   it("新的成功覆盖旧的 lastGood", () => {
-    const prev: LastGoodUsage = { data: ok(42), at: T0 };
+    const prev: LastGoodSnapshot<UsageResult> = { data: ok(42), at: T0 };
     const fresh = ok(7);
     const now = T0 + 60_000;
     const r = resolveDisplayUsage(fresh, now, prev, now);
@@ -124,7 +124,7 @@ describe("resolveDisplayUsage (keep-last-good)", () => {
   });
 
   it("加载中（raw=undefined）：data 为 undefined，lastGood 不变", () => {
-    const prev: LastGoodUsage = { data: ok(42), at: T0 };
+    const prev: LastGoodSnapshot<UsageResult> = { data: ok(42), at: T0 };
     const r = resolveDisplayUsage(undefined, 0, prev, T0 + 1000);
     expect(r.data).toBeUndefined();
     expect(r.lastQueriedAt).toBeNull();
@@ -139,7 +139,7 @@ describe("resolveDisplayUsage (keep-last-good)", () => {
   });
 
   it("429 限流：窗口内继续展示上次成功，且不清空 lastGood", () => {
-    const prev: LastGoodUsage = { data: ok(42), at: T0 };
+    const prev: LastGoodSnapshot<UsageResult> = { data: ok(42), at: T0 };
     const now = T0 + 1000;
     const r = resolveDisplayUsage(
       fail("API error (HTTP 429): rate limited"),
@@ -233,7 +233,7 @@ describe("resolveDisplayUsage（rejected：reject 保留的旧成功按窗口过
   });
 
   it("reject 但保留的是确定性失败结果：照旧立即透出并清空 lastGood（rejected 只作用于成功值）", () => {
-    const prev: LastGoodUsage = { data: ok(42), at: T0 };
+    const prev: LastGoodSnapshot<UsageResult> = { data: ok(42), at: T0 };
     const failure = definite("Authentication failed (HTTP 401)");
     const r = resolveDisplayUsage(failure, T0 + 1000, prev, T0 + 1000, {
       rejected: true,

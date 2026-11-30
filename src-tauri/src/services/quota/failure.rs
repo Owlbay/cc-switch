@@ -10,7 +10,7 @@ use crate::services::subscription::CredentialStatus;
 use crate::services::workbuddy_account::QuotaUnavailable;
 
 /// 瞬时失败后，上一次成功的结果还当可信值显示多久（毫秒）。和界面的 `KEEP_LAST_GOOD_MS`
-/// 是同一个窗口：过了就按失败显示。
+/// 是同一个窗口：过了就按失败显示。两边的值经 `tests/config/backendConstants.json` 比对。
 pub const KEEP_LAST_GOOD_MS: i64 = 10 * 60 * 1000;
 
 /// 一次查询为什么没拿到额度。类别由后端取数处给出，不压扁成一个“失败”。
@@ -155,6 +155,10 @@ pub fn classify(raw: &QuotaRaw) -> Option<QuotaFailureKind> {
         QuotaRaw::Script(result) => result
             .failure_kind
             .or((!result.success).then_some(QuotaFailureKind::ConfigError)),
+        QuotaRaw::Copilot(quota) => quota.failure_kind.or(quota
+            .usage
+            .is_none()
+            .then_some(QuotaFailureKind::ConfigError)),
         QuotaRaw::Codebuddy(quota) => quota
             .failure_kind
             .or_else(|| by_credentials(quota.success, &quota.credential_status)),
@@ -171,6 +175,7 @@ mod tests {
     use super::*;
     use crate::provider::UsageResult;
     use crate::services::codebuddy_account::CodebuddyQuota;
+    use crate::services::quota::copilot::CopilotQuota;
     use crate::services::subscription::SubscriptionQuota;
     use crate::services::workbuddy_account::WorkBuddyQuota;
     use QuotaFailureKind::*;
@@ -316,6 +321,26 @@ mod tests {
                     CodebuddyQuota::failed(CredentialStatus::Valid, "x").transient(),
                 ),
                 Some(Transient),
+            ),
+            (
+                "Copilot 查到了",
+                QuotaRaw::Copilot(CopilotQuota::fetched(
+                    crate::services::quota::copilot::tests::usage(300, 180),
+                )),
+                None,
+            ),
+            (
+                "Copilot 登录过期",
+                QuotaRaw::Copilot(CopilotQuota::failed(LoginExpired, None)),
+                Some(LoginExpired),
+            ),
+            (
+                "Copilot 空结果不算成功",
+                QuotaRaw::Copilot(CopilotQuota {
+                    failure_kind: None,
+                    ..CopilotQuota::failed(ConfigError, None)
+                }),
+                Some(ConfigError),
             ),
             ("WorkBuddy 新结果", workbuddy(true, None), None),
             (

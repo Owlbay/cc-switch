@@ -21,7 +21,7 @@ import {
 import { kimiOAuthApi } from "@/lib/api/kimiOAuth";
 import { toast } from "@/lib/toast";
 import { useQuotaPlansByKey, type PlanPicker } from "@/lib/query/accountPlans";
-import { useCopilotQuota } from "@/lib/query/copilot";
+import { copilotQuotaKey, useCopilotQuota } from "@/lib/query/copilot";
 import { managedAuthStatusQuery } from "@/lib/query/managedAuth";
 import {
   agyAuthStatusQuery,
@@ -41,7 +41,6 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 import CopilotCliQuotaFooter from "@/components/CopilotCliQuotaFooter";
 import UsageFooter from "@/components/UsageFooter";
 import { KIMI_OAUTH_STATUS_KEY } from "@/components/providers/forms/hooks/useKimiOAuth";
-import { boundWorkBuddyAccountId } from "@/components/providers/workbuddyOfficial";
 import {
   useWorkBuddyAccountQuota,
   WORKBUDDY_QUOTA_KEY,
@@ -81,8 +80,8 @@ export interface QuotaCardArgs<K extends QuotaKind = QuotaKind> {
   display: DisplayOf[K];
   /** 是否为当前激活的供应商 */
   isCurrent: boolean;
-  /** 后端解析出的自动查询间隔（分钟）；null 表示用各查询自己的默认 */
-  autoQueryMinutes: number | null;
+  /** 后端解析出的定时重查间隔（分钟）；0 表示不定时重查 */
+  autoQueryMinutes: number;
 }
 
 /** 这种额度在授权中心按账号怎么查。 */
@@ -170,16 +169,15 @@ function quotaState<TData extends { queriedAt: number | null }>(query: {
   };
 }
 
-/** 正在用的那张卡按设置的间隔自动刷新；后端没给间隔时用 5 分钟。 */
+/** 正在用的那张卡按后端给的间隔定时重查；间隔为 0 就不定时重查。 */
 function autoQueryOptions({
   isCurrent,
   autoQueryMinutes,
 }: Pick<QuotaCardArgs, "isCurrent" | "autoQueryMinutes">) {
-  const minutes = autoQueryMinutes ?? 5;
   return {
     enabled: true,
-    autoQuery: isCurrent && minutes > 0,
-    autoQueryIntervalMinutes: minutes,
+    autoQuery: isCurrent && autoQueryMinutes > 0,
+    autoQueryIntervalMinutes: autoQueryMinutes,
   };
 }
 
@@ -263,17 +261,11 @@ function useAgyInactiveAccountQuota(
  * Kimi 官方账号卡：每张卡就是一个账号。卡片名里的昵称来自账号身份缓存，而缓存要查过账号
  * 状态才有；没进过授权中心时这里顺带查一次，查到昵称后重新拉供应商列表，卡片就能显示是哪个号。
  */
-function useKimiCardQuota({
-  display,
-  provider,
-  isCurrent,
-}: QuotaCardArgs<"kimi">) {
+function useKimiCardQuota(args: QuotaCardArgs<"kimi">) {
+  const { display, provider } = args;
   const queryClient = useQueryClient();
   const accountId = display.accountId;
-  const query = useKimiAccountQuota(accountId, {
-    enabled: true,
-    autoQuery: isCurrent,
-  });
+  const query = useKimiAccountQuota(accountId, autoQueryOptions(args));
   const { data: status } = useQuery({
     queryKey: KIMI_OAUTH_STATUS_KEY,
     queryFn: kimiOAuthApi.status,
@@ -329,35 +321,29 @@ const cliCommand = (appId: AppId | undefined) =>
   appId === "grokbuild" ? "grok" : appId;
 
 export const QUOTA_REGISTRY = {
-  // GitHub Copilot CLI 官方卡：先定下查哪个号（卡上绑的，或 CLI 当前登录的），定不下来时
+  // GitHub Copilot CLI 官方卡：查哪个号由后端定（卡上绑的，或 CLI 当前登录的）。定不下来时
   // 说明原因、↻ 重读的是 CLI 登录而不是额度，所以自己画；定下来后按 Copilot 账号画
   copilotCli: custom("copilotCli", {
-    renderCard: ({ provider }, renderAs) => (
+    renderCard: ({ appId, display }, renderAs) => (
       <CopilotCliQuotaFooter
-        meta={provider.meta}
+        appId={appId}
+        display={display}
         renderAccount={(accountId) => renderAs({ kind: "copilot", accountId })}
       />
     ),
   }),
 
   copilot: withAccount("copilot", {
-    useCardQuota: ({ display, isCurrent }) => {
-      return quotaState(
-        useCopilotQuota(display.accountId, {
-          enabled: true,
-          autoQuery: isCurrent,
-        }),
-      );
-    },
+    useCardQuota: (args) =>
+      quotaState(
+        useCopilotQuota(args.display.accountId, autoQueryOptions(args)),
+      ),
     toView: copilotQuotaView,
     pickPlan: (quota) => quota.plan,
-    cardPlanKey: ({ display }) => [
-      "copilot",
-      "quota",
-      display.accountId ?? "default",
-    ],
+    cardPlanKey: ({ display }) => copilotQuotaKey(display.accountId),
     account: {
       keyPrefix: ["copilot", "quota"],
+      defaultAccountOf: "github_copilot",
       useQuota: (accountId) => {
         const { t } = useTranslation();
         const query = useCopilotQuota(accountId, ACCOUNT_QUERY);
@@ -418,11 +404,10 @@ export const QUOTA_REGISTRY = {
   // WorkBuddy 官方登录卡：按卡上绑定的账号查（只有 WorkBuddy 运行时当前账号能刷新），
   // 没在运行或不是当前账号时显示上次结果和更新时间
   workbuddy: withAccount("workbuddy", {
-    useCardQuota: ({ provider }) => {
-      const query = useWorkBuddyAccountQuota(
-        boundWorkBuddyAccountId(provider),
-        { autoRefresh: true },
-      );
+    useCardQuota: ({ display, autoQueryMinutes }) => {
+      const query = useWorkBuddyAccountQuota(display.accountId, {
+        autoRefreshMinutes: autoQueryMinutes,
+      });
       return {
         data: query.data,
         loading: query.isFetching,
@@ -525,13 +510,12 @@ export const QUOTA_REGISTRY = {
   // 客户端自己的登录（CLI 凭据）：只有正在用的那张卡显示
   clientLogin: standard("clientLogin", {
     useCardQuota: ({ appId, isCurrent, autoQueryMinutes }) => {
-      const minutes = autoQueryMinutes ?? 5;
       const state = quotaState(
         useSubscriptionQuota(
           appId,
           isCurrent,
-          isCurrent && minutes > 0,
-          minutes,
+          isCurrent && autoQueryMinutes > 0,
+          autoQueryMinutes,
         ),
       );
       return isCurrent
