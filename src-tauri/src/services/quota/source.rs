@@ -317,6 +317,20 @@ pub fn resolve_identified(
     let usage_enabled = enabled.unwrap_or(identity.usage.default_enabled);
     let bound_minutes = configured_minutes.unwrap_or(DEFAULT_AUTO_QUERY_MINUTES);
 
+    // Copilot 反代卡（含类型已改、用量模板还留着 Copilot 的旧卡）：恒显示 Copilot 额度
+    // （#10106），不管副标题按哪种卡写
+    if let Some(account) = identity.copilot_proxy_account() {
+        return source(
+            account_key(account)
+                // 定不出账号时仍走 Copilot 查询路径，结果按供应商存
+                .or_else(|| Some(QuotaSourceKey::provider(app.clone(), &provider.id))),
+            QuotaDisplay::Copilot {
+                account_id: bound_raw(account),
+            },
+            DEFAULT_AUTO_QUERY_MINUTES,
+        );
+    }
+
     match (identity.kind, identity.account.as_ref()) {
         // 绑了授权中心账号的默认显示，没绑的默认不显示（打开后跟着 CLI 当前登录）
         (CardKind::CopilotCliOfficial, Some(account)) => {
@@ -338,16 +352,6 @@ pub fn resolve_identified(
                 DEFAULT_AUTO_QUERY_MINUTES,
             )
         }
-        // 恒显示 Copilot 额度（#10106）
-        (CardKind::CopilotProxy, Some(account)) => source(
-            account_key(account)
-                // 定不出账号时仍走 Copilot 查询路径，结果按供应商存
-                .or_else(|| Some(QuotaSourceKey::provider(app.clone(), &provider.id))),
-            QuotaDisplay::Copilot {
-                account_id: bound_raw(account),
-            },
-            DEFAULT_AUTO_QUERY_MINUTES,
-        ),
         (CardKind::CodexAccount, Some(account)) => {
             if !usage_enabled {
                 return None;
@@ -475,8 +479,9 @@ pub fn resolve_identified(
 }
 
 /// 用量配置弹窗里「测试」查的来源：把这张卡的额度查询打开（还没保存）之后它会查的那份。
-/// 官方卡是官方订阅额度，Copilot 的卡是 Copilot 额度；卡上存着这两种模板的第三方卡照存的
-/// 模板。别的模板「测试」拿表单里还没保存的值试查，不属于哪个来源，为 `None`。
+/// 官方卡是官方订阅额度，Copilot 的卡是 Copilot 额度。别的卡「测试」拿表单里还没保存的值
+/// 试查，不属于哪个来源，为 `None`——除非卡上存着这两种模板：那时「测试」直接查这个应用
+/// 的客户端登录 / 卡上绑的 GitHub 账号（不看卡上存的开关）。
 pub fn resolve_as_enabled(
     app: &AppType,
     provider: &Provider,
@@ -486,14 +491,38 @@ pub fn resolve_as_enabled(
         .meta
         .as_ref()
         .and_then(|meta| meta.usage_script.as_ref());
-    let template = match identify(app, provider, runtime).usage.templates {
+    let identity = identify(app, provider, runtime);
+    let template = match identity.usage.templates {
         UsageTemplates::Copilot => TEMPLATE_GITHUB_COPILOT,
         UsageTemplates::OfficialSubscription => TEMPLATE_OFFICIAL_SUBSCRIPTION,
-        UsageTemplates::Script => match saved.and_then(|script| script.template_type.as_deref()) {
-            Some(TEMPLATE_GITHUB_COPILOT) => TEMPLATE_GITHUB_COPILOT,
-            Some(TEMPLATE_OFFICIAL_SUBSCRIPTION) => TEMPLATE_OFFICIAL_SUBSCRIPTION,
-            _ => return None,
-        },
+        UsageTemplates::Script => {
+            let (key, display) = match saved.and_then(|script| script.template_type.as_deref()) {
+                Some(TEMPLATE_OFFICIAL_SUBSCRIPTION) => (
+                    Some(QuotaSourceKey::client_login(app.clone())),
+                    QuotaDisplay::ClientLogin,
+                ),
+                Some(TEMPLATE_GITHUB_COPILOT) => {
+                    let binding = identity
+                        .script_copilot_binding()
+                        .filter(|id| !id.trim().is_empty());
+                    (
+                        binding.map(|id| QuotaSourceKey::account(QuotaAccountService::Copilot, id)),
+                        QuotaDisplay::Copilot {
+                            account_id: binding.map(str::to_string),
+                        },
+                    )
+                }
+                _ => return None,
+            };
+            return Some(QuotaSource {
+                key,
+                display,
+                auto_query_minutes: 0,
+                configured_minutes: None,
+                official_template: None,
+                copilot_binding: None,
+            });
+        }
     };
     let mut enabled = provider.clone();
     let script = enabled
@@ -1163,11 +1192,7 @@ mod tests {
                 AppType::Agy,
                 card(OFFICIAL, official(), json!({})),
                 signed_in(),
-                Some((
-                    client_login(AppType::Agy),
-                    QuotaDisplay::ClientLogin,
-                    0,
-                )),
+                Some((client_login(AppType::Agy), QuotaDisplay::ClientLogin, 0)),
             ),
             case(
                 "存过用量配置并关掉了：不查",
@@ -1765,22 +1790,113 @@ mod tests {
             test_source(AppType::Claude, relay(json!({})), signed_in()),
             None
         );
-        // 卡上存着官方订阅模板的第三方卡：照卡片走脚本查询路径
-        assert_eq!(
-            test_source(
-                AppType::Claude,
-                relay(json!({ "usage_script": official_script(false) })),
-                signed_in()
-            ),
-            Some((
-                provider_key(AppType::Claude),
-                QuotaDisplay::Script { multi_plan: false }
-            ))
-        );
+        // 卡上存着官方订阅模板的第三方卡：直接查这个应用的客户端登录，不看卡上存的开关
+        for enabled in [false, true] {
+            assert_eq!(
+                test_source(
+                    AppType::Claude,
+                    relay(json!({ "usage_script": official_script(enabled) })),
+                    signed_in()
+                ),
+                Some((client_login(AppType::Claude), QuotaDisplay::ClientLogin)),
+                "enabled={enabled}"
+            );
+        }
         // 没改卡上存的开关
         let saved = relay(json!({ "usage_script": official_script(false) }));
         let _ = resolve_as_enabled(&AppType::Claude, &saved, &signed_in());
         assert_eq!(resolve(&AppType::Claude, &saved, &signed_in()), None);
+    }
+
+    /// 类型或绑定已经是别的、用量模板还留着 Copilot 的旧卡：额度仍按 Copilot 反代卡恒查
+    /// GitHub 账号的（#10106），不看用量开关，也不换成副标题写的那种账号。
+    #[test]
+    fn stale_copilot_template_still_resolves_to_the_copilot_quota() {
+        let stale = || script(false, TEMPLATE_GITHUB_COPILOT);
+        let codebuddy = crate::codebuddy_config::OFFICIAL_AUTH_PROVIDER;
+        let cards = vec![
+            (
+                "Codex OAuth 卡",
+                AppType::Claude,
+                card(
+                    THIRD_PARTY,
+                    claude_relay(),
+                    json!({ "providerType": "codex_oauth", "authBinding": binding("codex_oauth", "cx-1"), "usage_script": stale() }),
+                ),
+            ),
+            (
+                "xAI OAuth 卡",
+                AppType::Claude,
+                card(
+                    THIRD_PARTY,
+                    claude_relay(),
+                    json!({ "providerType": "xai_oauth", "authBinding": binding("xai_oauth", "xai-1"), "usage_script": stale() }),
+                ),
+            ),
+            (
+                "绑了号的 Codex 官方卡",
+                AppType::Codex,
+                card(
+                    OFFICIAL,
+                    json!({ "auth": {}, "config": "" }),
+                    json!({ "authBinding": binding("codex_oauth", "cx-1"), "usage_script": stale() }),
+                ),
+            ),
+            (
+                "绑了号的 Claude 官方卡",
+                AppType::Claude,
+                card(
+                    OFFICIAL,
+                    json!({ "env": {} }),
+                    json!({ "authBinding": binding("claude_official", "acct-1"), "usage_script": stale() }),
+                ),
+            ),
+            (
+                "绑了号的 Grok 官方卡",
+                AppType::GrokBuild,
+                card(
+                    OFFICIAL,
+                    json!({ "config": "" }),
+                    json!({ "authBinding": binding("xai_oauth", "user-1"), "usage_script": stale() }),
+                ),
+            ),
+            (
+                "WorkBuddy 官方登录卡",
+                AppType::WorkBuddy,
+                card(
+                    OFFICIAL,
+                    json!({}),
+                    json!({ "authBinding": binding("workbuddy_account", "wb-1"), "usage_script": stale() }),
+                ),
+            ),
+            (
+                "CodeBuddy 官方登录卡",
+                AppType::Codebuddy,
+                card(
+                    OFFICIAL,
+                    json!({}),
+                    json!({ "authBinding": binding(codebuddy, "u1"), "usage_script": stale() }),
+                ),
+            ),
+        ];
+        for (name, app, provider) in cards {
+            let source = resolve(&app, &provider, &signed_in()).expect(name);
+            assert_eq!(source.key, account(COPILOT, "gh-default"), "{name}");
+            assert_eq!(
+                source.display,
+                QuotaDisplay::Copilot { account_id: None },
+                "{name}"
+            );
+            assert_eq!(source.auto_query_minutes, 5, "{name}");
+            // 授权中心里没有 GitHub 账号：仍走 Copilot 查询路径，结果按供应商存
+            let signed_out_source = resolve(&app, &provider, &signed_out()).expect(name);
+            assert_eq!(signed_out_source.key, provider_key(app.clone()), "{name}");
+            assert_eq!(
+                signed_out_source.display,
+                QuotaDisplay::Copilot { account_id: None },
+                "{name}"
+            );
+        }
     }
 
     /// 只按旧地址认出的 Copilot 卡不按反代卡画，但开着的用量脚本查的仍是 Copilot 额度

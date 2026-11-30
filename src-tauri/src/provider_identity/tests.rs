@@ -672,53 +672,183 @@ fn copilot_proxy_cards_and_how_they_are_recognised() {
     );
 }
 
-/// 用量模板还留着 Copilot、类型已经是 Codex / xAI OAuth 的旧卡：先认成 Copilot 卡（额度
-/// 也是 Copilot 的），GitHub 账号读不到时副标题退到声明的那种账号。
+/// 类型或绑定已经是别的、用量模板还留着 Copilot 的旧卡：副标题写它实际用的那种账号，
+/// 额度仍按 Copilot 反代卡查 GitHub 账号的，也没有用量配置入口。
 #[test]
-fn stale_copilot_template_on_an_oauth_card_keeps_the_declared_account_as_fallback() {
-    let cases = [
-        ("xai_oauth", Service::Xai, "xai-1"),
-        ("codex_oauth", Service::Codex, "cx-1"),
+fn stale_copilot_template_keeps_the_subtitle_on_the_declared_account() {
+    let stale = || script("github_copilot");
+    let codebuddy = crate::codebuddy_config::OFFICIAL_AUTH_PROVIDER;
+    // (名字, 应用, 卡, 副标题按哪种卡写, 副标题的账号)
+    let cases: Vec<(&str, AppType, Provider, CardKind, Option<Account>)> = vec![
+        (
+            "别的应用下的 Codex OAuth 卡",
+            AppType::Claude,
+            card(
+                THIRD_PARTY,
+                claude_relay(),
+                json!({ "providerType": "codex_oauth", "authBinding": binding("codex_oauth", "cx-1"), "usage_script": stale() }),
+            ),
+            CardKind::CodexOAuth,
+            Some((Service::Codex, Some("cx-1"), Explicit, None)),
+        ),
+        (
+            "别的应用下没绑号的 Codex OAuth 卡",
+            AppType::Claude,
+            card(
+                THIRD_PARTY,
+                claude_relay(),
+                json!({ "providerType": "codex_oauth", "usage_script": stale() }),
+            ),
+            CardKind::CodexOAuth,
+            Some((Service::Codex, Some("cx-default"), FollowsDefault, None)),
+        ),
+        (
+            "绑了号的 Codex 官方卡",
+            AppType::Codex,
+            card(
+                OFFICIAL,
+                json!({ "auth": {}, "config": "" }),
+                json!({ "authBinding": binding("codex_oauth", "cx-1"), "usage_script": stale() }),
+            ),
+            CardKind::CodexAccount,
+            Some((Service::Codex, Some("cx-1"), Explicit, None)),
+        ),
+        (
+            "跟 Codex CLI 登录的 Codex 官方卡",
+            AppType::Codex,
+            card(
+                OFFICIAL,
+                json!({ "auth": {}, "config": "" }),
+                json!({ "usage_script": stale() }),
+            ),
+            CardKind::CodexNativeLogin,
+            None,
+        ),
+        (
+            "绑了号的 Claude 官方卡",
+            AppType::Claude,
+            card(
+                OFFICIAL,
+                json!({ "env": {} }),
+                json!({ "authBinding": binding("claude_official", "acct-1"), "usage_script": stale() }),
+            ),
+            CardKind::ClaudeAccount,
+            Some((Service::Claude, Some("acct-1"), Explicit, None)),
+        ),
+        (
+            "绑了号的 Grok 官方卡",
+            AppType::GrokBuild,
+            card(
+                OFFICIAL,
+                json!({ "config": "" }),
+                json!({ "authBinding": binding("xai_oauth", "user-1"), "usage_script": stale() }),
+            ),
+            CardKind::GrokAccount,
+            Some((Service::Xai, Some("user-1"), Explicit, None)),
+        ),
+        (
+            "WorkBuddy 官方登录卡",
+            AppType::WorkBuddy,
+            card(
+                OFFICIAL,
+                json!({}),
+                json!({ "authBinding": binding("workbuddy_account", "wb-1"), "usage_script": stale() }),
+            ),
+            CardKind::WorkbuddyOfficial,
+            Some((Service::Workbuddy, Some("wb-1"), Explicit, None)),
+        ),
+        (
+            "CodeBuddy 官方登录卡",
+            AppType::Codebuddy,
+            card(
+                OFFICIAL,
+                json!({}),
+                json!({ "authBinding": binding(codebuddy, "u1"), "usage_script": stale() }),
+            ),
+            CardKind::CodebuddyOfficial,
+            Some((Service::Codebuddy, Some("u1"), Explicit, None)),
+        ),
+        (
+            "绑了号的 Antigravity 官方卡",
+            AppType::Agy,
+            card(
+                OFFICIAL,
+                json!({ "env": {} }),
+                json!({ "authBinding": binding("agy_oauth", "agy-1"), "usage_script": stale() }),
+            ),
+            CardKind::AgyOfficial,
+            Some((Service::Agy, Some("agy-1"), Explicit, None)),
+        ),
     ];
-    for (provider_type, service, account_id) in cases {
-        let provider = card(
-            THIRD_PARTY,
-            claude_relay(),
-            json!({
-                "providerType": provider_type,
-                "authBinding": binding(provider_type, account_id),
-                "usage_script": script("github_copilot"),
-            }),
-        );
-        let identity = identify(&AppType::Claude, &provider, &signed_out());
-        assert_eq!(identity.kind, CardKind::CopilotProxy, "{provider_type}");
+    for (name, app, provider, kind, account) in cases {
+        let identity = identify(&app, &provider, &signed_in());
+        assert_eq!(identity.kind, kind, "{name}: kind");
         assert_eq!(
             identity.account.as_ref().map(account_summary),
+            account.map(expected_account),
+            "{name}: account"
+        );
+        // 额度仍是 Copilot 的：跟授权中心的默认 GitHub 账号
+        assert_eq!(
+            identity.copilot_proxy_account().map(account_summary),
             Some((
                 Service::Copilot,
-                None,
+                Some("gh-default".to_string()),
                 FollowsDefault,
-                Some(AccountUnresolved::NoDefaultAccount)
+                None
             )),
-            "{provider_type}"
+            "{name}: copilot account"
         );
+        assert!(!identity.usage.configurable, "{name}: usage entry");
+        assert_eq!(identity.usage.templates, CopilotOnly, "{name}: templates");
+        // 只有读不到 agy 登录的 Antigravity 官方卡会退到 GitHub 账号，别的不换
         assert_eq!(
-            identity.subtitle_fallback.as_ref().map(account_summary),
-            Some((service, Some(account_id.to_string()), Explicit, None)),
-            "{provider_type}"
+            identity.subtitle_fallback.is_some(),
+            kind == CardKind::AgyOfficial,
+            "{name}: fallback"
         );
-        assert!(!identity.usage.configurable, "{provider_type}");
     }
-    // 别的卡没有这个回退
+}
+
+/// xAI OAuth 卡上留着 Copilot 用量模板：副标题先写 GitHub 账号，读不到时退到 xAI 账号。
+#[test]
+fn stale_copilot_template_on_an_xai_oauth_card_writes_github_first() {
+    let provider = card(
+        THIRD_PARTY,
+        claude_relay(),
+        json!({
+            "providerType": "xai_oauth",
+            "authBinding": binding("xai_oauth", "xai-1"),
+            "usage_script": script("github_copilot"),
+        }),
+    );
+    let identity = identify(&AppType::Claude, &provider, &signed_out());
+    assert_eq!(identity.kind, CardKind::CopilotProxy);
+    assert_eq!(
+        identity.account.as_ref().map(account_summary),
+        Some((
+            Service::Copilot,
+            None,
+            FollowsDefault,
+            Some(AccountUnresolved::NoDefaultAccount)
+        ))
+    );
+    assert_eq!(identity.account.as_ref(), identity.copilot_proxy_account());
+    assert_eq!(
+        identity.subtitle_fallback.as_ref().map(account_summary),
+        Some((Service::Xai, Some("xai-1".to_string()), Explicit, None))
+    );
+    assert!(!identity.usage.configurable);
+
+    // 没有残留模板的卡没有这个回退，也不按 Copilot 查额度
     let plain = card(
         THIRD_PARTY,
         claude_relay(),
         json!({ "providerType": "xai_oauth" }),
     );
-    assert_eq!(
-        identify(&AppType::Claude, &plain, &signed_in()).subtitle_fallback,
-        None
-    );
+    let identity = identify(&AppType::Claude, &plain, &signed_in());
+    assert_eq!(identity.subtitle_fallback, None);
+    assert_eq!(identity.copilot_proxy_account(), None);
 }
 
 #[test]
@@ -1042,6 +1172,11 @@ const FORBIDDEN_ACCOUNT_RULES: &[&str] = &[
     "is_xai_oauth()",
     "fn is_official_card(",
     "fn is_copilot_proxy(",
+    // 各应用切换逻辑里“这张卡绑了哪个号 / 是不是官方登录”的函数：切换用得着，拿来认卡
+    // 就是另一份身份判断
+    "grok_direct::bound_account(",
+    "agy_direct::bound_account_id(",
+    "is_codex_official_provider(",
 ];
 /// 认官方卡：托盘和命令层不能自己比 category。
 const FORBIDDEN_CATEGORY_RULES: &[&str] = &[
@@ -1103,6 +1238,9 @@ fn identity_rule_patterns_catch_a_private_identity_decision() {
         "    if provider_kind::is_copilot_url(url) {",
         "    } else if provider.is_codex_oauth() {",
         "fn is_copilot_proxy(app: &AppType, provider: &Provider) -> bool {",
+        "        if let Some(id) = crate::services::provider::grok_direct::bound_account(provider) {",
+        "    crate::services::provider::agy_direct::bound_account_id(provider)",
+        "    if crate::proxy::providers::is_codex_official_provider(provider) {",
     ];
     for line in caught_anywhere {
         for file in [

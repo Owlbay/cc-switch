@@ -990,6 +990,57 @@ mod quota_sources {
                 relay(),
                 json!({"usage_script": script(true, "official_subscription")}),
             ),
+            card(
+                &["claude"],
+                "relay-official-template",
+                Some("third_party"),
+                relay(),
+                json!({"usage_script": script(false, "official_subscription")}),
+            ),
+            // ── 类型或绑定已经是别的、用量模板还留着 Copilot 的旧卡：副标题写实际用的账号，
+            //    额度仍是 Copilot 的（xAI OAuth 那张见上面 xai-grok）──
+            card(
+                &["claude"],
+                "stale-copilot-codex-oauth",
+                Some("third_party"),
+                relay(),
+                json!({"providerType": "codex_oauth", "authBinding": binding("codex_oauth", "cx-1"), "usage_script": script(true, "github_copilot")}),
+            ),
+            card(
+                &["codex"],
+                "stale-copilot-codex-official",
+                Some("official"),
+                json!({"auth": {}, "config": ""}),
+                json!({"authBinding": binding("codex_oauth", "cx-1"), "usage_script": script(true, "github_copilot")}),
+            ),
+            card(
+                &["claude"],
+                "stale-copilot-claude-bound",
+                Some("official"),
+                json!({"env": {}}),
+                json!({"authBinding": binding("claude_official", "acct-1"), "usage_script": script(true, "github_copilot")}),
+            ),
+            card(
+                &["grokbuild"],
+                "stale-copilot-grok-bound",
+                Some("official"),
+                json!({"config": ""}),
+                json!({"authBinding": binding("xai_oauth", "xai-1"), "usage_script": script(true, "github_copilot")}),
+            ),
+            card(
+                &["workbuddy"],
+                "stale-copilot-workbuddy",
+                Some("official"),
+                json!({}),
+                json!({"authBinding": binding("workbuddy_account", "wb-1"), "usage_script": script(true, "github_copilot")}),
+            ),
+            card(
+                &["codebuddy"],
+                "stale-copilot-codebuddy",
+                Some("official"),
+                json!({}),
+                json!({"authBinding": binding(codebuddy, "cb-1"), "usage_script": script(true, "github_copilot")}),
+            ),
             // ── tests/components/UsagePolling.test.tsx 里的脚本额度卡 ──
             card(
                 &["claude", "opencode"],

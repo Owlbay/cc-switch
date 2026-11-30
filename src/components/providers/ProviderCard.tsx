@@ -400,7 +400,10 @@ export function ProviderCard({
           <AgyOfficialSubtitle
             accountId={boundAccountId}
             planSuffix={planSuffix("-ms-0.5")}
-            fallback={defaultUrlSubtitle}
+            fallback={accountSubtitle(
+              identity.subtitleFallback,
+              defaultUrlSubtitle,
+            )}
           />
         );
       // Copilot 反代卡、xAI OAuth 卡：副标题（官网地址的位置）写所用的账号，账号读不到就

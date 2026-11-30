@@ -9,6 +9,7 @@ import { server } from "../msw/server";
 import type { Provider } from "@/types";
 import { createTestQueryClient } from "../utils/testQueryClient";
 import {
+  resolvedCard,
   seedResolvedCard,
   type QuotaFixtureRuntime,
 } from "../utils/quotaSource";
@@ -193,6 +194,50 @@ describe("ProviderCard Codex Official account identity", () => {
     expect(screen.getByText("default@example.com")).toBeInTheDocument();
     expect(screen.getByText("· Plus")).toBeInTheDocument();
     expect(screen.queryByText("another@example.com")).not.toBeInTheDocument();
+  });
+
+  // 类型已经是 Codex OAuth、用量模板还留着 Copilot 的旧卡：副标题写它实际转发用的 ChatGPT
+  // 账号，不改写成 GitHub 账号；额度仍按 Copilot 反代卡查（后端解析的来源）
+  it("keeps the ChatGPT account on a Codex OAuth card that still carries a Copilot usage template", () => {
+    const provider: Provider = {
+      id: "stale-copilot-codex-oauth",
+      name: "Codex",
+      category: "third_party",
+      websiteUrl: "https://relay.example",
+      settingsConfig: { env: { ANTHROPIC_BASE_URL: "https://relay.example" } },
+      meta: {
+        providerType: "codex_oauth",
+        authBinding: {
+          source: "managed_account",
+          authProvider: "codex_oauth",
+          accountId: "cx-1",
+        },
+        usage_script: {
+          enabled: true,
+          language: "javascript",
+          code: "",
+          templateType: "github_copilot",
+        },
+      },
+    };
+    const status = authStatus("work@example.com");
+    status.default_account_id = "cx-1";
+    status.accounts[0].id = "cx-1";
+    const resolved = resolvedCard("claude", provider, "signedIn");
+    expect(resolved.identity).toMatchObject({
+      kind: "codexOAuth",
+      account: { service: "codex", accountId: "cx-1" },
+      usage: { configurable: false },
+    });
+    expect(resolved.quotaSource?.display).toEqual({
+      kind: "copilot",
+      accountId: null,
+    });
+
+    renderCard(provider, { appId: "claude", status, runtime: "signedIn" });
+
+    expect(screen.getByText("work@example.com")).toBeInTheDocument();
+    expect(screen.queryByText("https://relay.example")).not.toBeInTheDocument();
   });
 
   it("preserves manual notes on Codex proxy cards", () => {

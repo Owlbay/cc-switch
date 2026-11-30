@@ -15,7 +15,8 @@ use crate::provider::Provider;
 use crate::provider_kind::ProviderKind;
 use crate::services::quota::{QuotaAccountService, QuotaRuntime};
 
-/// 界面按哪种卡画。一张卡只有一种：几条规则都对得上时取排在前面的（见 [`identify`]）。
+/// 界面按哪种卡画（副标题写什么）。一张卡只有一种：几条规则都对得上时取排在前面的
+/// （见 [`identify`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CardKind {
@@ -23,7 +24,7 @@ pub enum CardKind {
     Plain,
     /// GitHub Copilot CLI 官方卡
     CopilotCliOfficial,
-    /// Copilot 反代卡（别的应用下用 GitHub Copilot 账号）
+    /// Copilot 反代卡（别的应用下用 GitHub Copilot 账号），且没有别的身份可写
     CopilotProxy,
     /// Codex 官方卡，跟着 Codex CLI 自己的登录
     CodexNativeLogin,
@@ -252,12 +253,17 @@ pub struct CardIdentity {
     pub kind: CardKind,
     /// 这张卡用的授权中心账号；不用授权中心账号的卡为 `None`
     pub account: Option<CardAccount>,
-    /// 副标题上 `account` 读不到（且不是卡上绑的号）时改写的账号：用量模板还留着 Copilot、
-    /// 类型已经是 Codex / xAI OAuth 的旧卡才有
+    /// 副标题上 `account` 读不到（且不是卡上绑的号）时改写的账号：用量模板还留着 Copilot
+    /// 的旧卡才有（xAI OAuth 卡先写 GitHub 账号再退到 xAI 账号；没绑号的 Antigravity
+    /// 官方卡读不到 agy 登录时退到 GitHub 账号）
     pub subtitle_fallback: Option<CardAccount>,
     pub usage: CardUsage,
     #[serde(skip)]
     copilot: Option<CopilotEvidence>,
+    /// 这张卡按 Copilot 反代卡查额度时用的 GitHub 账号；不是反代卡为 `None`。副标题写的
+    /// 可以是另一种账号（见 [`identify`]）
+    #[serde(skip)]
+    copilot_proxy_account: Option<CardAccount>,
     /// 卡上绑定的 GitHub 账号原样（不管这张卡是哪种）
     #[serde(skip)]
     copilot_binding: Option<String>,
@@ -274,6 +280,12 @@ impl CardIdentity {
         self.script_path_queries_copilot()
             .then_some(self.copilot_binding.as_deref())
             .flatten()
+    }
+
+    /// 这张卡是 Copilot 反代卡（声明了类型，或用量模板是 Copilot）时查额度用的 GitHub
+    /// 账号：这种卡恒查 Copilot 额度，不管副标题按哪种卡写。
+    pub fn copilot_proxy_account(&self) -> Option<&CardAccount> {
+        self.copilot_proxy_account.as_ref()
     }
 
     /// `kind` 这种卡的账号；别的种类为 `None`。
@@ -358,15 +370,22 @@ pub(crate) fn is_official_account(app: &AppType, provider: &Provider) -> bool {
 
 /// 这张卡的身份。
 ///
-/// 几条规则都对得上的卡按下面的先后取一种，额度来源解析照同一个先后：
+/// `kind` / `account` 说的是副标题写什么。几条规则都对得上的卡按下面的先后取一种：
 /// 1. Copilot CLI 官方卡；
-/// 2. Copilot 反代卡（任意别的应用下，含只靠用量模板认出的）；
-/// 3. Codex 下的官方卡（绑了号 / 跟 Codex CLI 登录）；
-/// 4. 绑了 xAI 账号的 Grok 官方卡；
-/// 5. 别的应用下的 Codex OAuth 卡、任意应用下的 xAI OAuth 卡；
-/// 6. WorkBuddy、CodeBuddy、Kimi 的官方登录卡；
+/// 2. Codex 下的官方卡（绑了号 / 跟 Codex CLI 登录）；
+/// 3. 绑了 xAI 账号的 Grok 官方卡；
+/// 4. 别的应用下的 Codex OAuth 卡；
+/// 5. xAI OAuth 卡；
+/// 6. WorkBuddy、CodeBuddy 的官方登录卡；
 /// 7. 绑了账号的 Claude 官方卡；
-/// 8. 能切号的平台上的 Antigravity 官方卡。
+/// 8. 能切号的平台上的 Antigravity 官方卡；
+/// 9. Copilot 反代卡；
+/// 10. Kimi 官方账号卡。
+///
+/// Copilot 反代卡（声明了类型，或用量模板是 Copilot）恒查 Copilot 额度，和副标题分开算：
+/// 类型已经改成别的、用量模板还留着 Copilot 的旧卡，副标题写它实际用的那种账号（第 2–8
+/// 条），额度仍是 GitHub 账号的（[`CardIdentity::copilot_proxy_account`]）。其中 xAI OAuth
+/// 卡例外：副标题先写 GitHub 账号，读不到才写 xAI 账号。
 pub fn identify(app: &AppType, provider: &Provider, runtime: &QuotaRuntime) -> CardIdentity {
     use QuotaAccountService as Service;
 
@@ -380,26 +399,14 @@ pub fn identify(app: &AppType, provider: &Provider, runtime: &QuotaRuntime) -> C
         .flatten();
     let has_grok_binding = grok_bound.is_some();
 
-    // 别的应用下声明成 Codex OAuth、任意应用下声明成 xAI OAuth 的卡用的账号
-    let oauth = || match declared {
-        Some(ProviderKind::CodexOAuth) if *app != AppType::Codex => Some((
-            CardKind::CodexOAuth,
-            CardAccount::bound_or_default(
-                Service::Codex,
-                bound(provider, "codex_oauth"),
-                &runtime.codex_default_account,
-            ),
-        )),
-        Some(ProviderKind::XaiOAuth) => Some((
-            CardKind::XaiOAuth,
-            CardAccount::bound_or_default(
-                Service::Xai,
-                bound(provider, "xai_oauth"),
-                &runtime.xai_default_account,
-            ),
-        )),
-        _ => None,
-    };
+    // 按 Copilot 反代卡查额度时用的 GitHub 账号
+    let copilot_proxy_account = copilot_proxy.then(|| {
+        CardAccount::bound_or_default(
+            Service::Copilot,
+            bound(provider, "github_copilot"),
+            &runtime.copilot_default_account,
+        )
+    });
 
     let mut subtitle_fallback = None;
     let (kind, account) = if cli_official {
@@ -418,14 +425,6 @@ pub fn identify(app: &AppType, provider: &Provider, runtime: &QuotaRuntime) -> C
             ),
         };
         (CardKind::CopilotCliOfficial, Some(account))
-    } else if copilot_proxy {
-        subtitle_fallback = oauth().map(|(_, account)| account);
-        let account = CardAccount::bound_or_default(
-            Service::Copilot,
-            bound(provider, "github_copilot"),
-            &runtime.copilot_default_account,
-        );
-        (CardKind::CopilotProxy, Some(account))
     } else if *app == AppType::Codex
         && crate::proxy::providers::is_codex_official_provider(provider)
     {
@@ -443,8 +442,29 @@ pub fn identify(app: &AppType, provider: &Provider, runtime: &QuotaRuntime) -> C
             CardKind::GrokAccount,
             Some(CardAccount::explicit(Service::Xai, bound)),
         )
-    } else if let Some((kind, account)) = oauth() {
-        (kind, Some(account))
+    } else if *app != AppType::Codex && declared == Some(ProviderKind::CodexOAuth) {
+        (
+            CardKind::CodexOAuth,
+            Some(CardAccount::bound_or_default(
+                Service::Codex,
+                bound(provider, "codex_oauth"),
+                &runtime.codex_default_account,
+            )),
+        )
+    } else if declared == Some(ProviderKind::XaiOAuth) {
+        let xai = CardAccount::bound_or_default(
+            Service::Xai,
+            bound(provider, "xai_oauth"),
+            &runtime.xai_default_account,
+        );
+        match copilot_proxy_account.clone() {
+            // 用量模板还留着 Copilot 的 xAI OAuth 旧卡：先写 GitHub 账号，读不到退到 xAI 账号
+            Some(copilot) => {
+                subtitle_fallback = Some(xai);
+                (CardKind::CopilotProxy, Some(copilot))
+            }
+            None => (CardKind::XaiOAuth, Some(xai)),
+        }
     } else if *app == AppType::WorkBuddy && provider.has_official_category() {
         (
             CardKind::WorkbuddyOfficial,
@@ -460,18 +480,6 @@ pub fn identify(app: &AppType, provider: &Provider, runtime: &QuotaRuntime) -> C
                 Service::Codebuddy,
                 bound(provider, crate::codebuddy_config::OFFICIAL_AUTH_PROVIDER),
             )),
-        )
-    } else if *app == AppType::Kimi && official {
-        // 每张 Kimi 官方卡就是授权中心里的一个账号：账号 id 就是供应商 id
-        (
-            CardKind::KimiOfficial,
-            Some(CardAccount {
-                service: Service::Kimi,
-                account_id: Some(provider.id.clone()),
-                binding: AccountBinding::Explicit,
-                unresolved: None,
-                bound_raw: Some(provider.id.clone()),
-            }),
         )
     } else if let Some(bound) = (*app == AppType::Claude && official)
         .then(|| bound(provider, "claude_official"))
@@ -491,7 +499,22 @@ pub fn identify(app: &AppType, provider: &Provider, runtime: &QuotaRuntime) -> C
                 AccountUnresolved::ClientLoginUnknown,
             ),
         };
+        subtitle_fallback = copilot_proxy_account.clone();
         (CardKind::AgyOfficial, Some(account))
+    } else if let Some(copilot) = copilot_proxy_account.clone() {
+        (CardKind::CopilotProxy, Some(copilot))
+    } else if *app == AppType::Kimi && official {
+        // 每张 Kimi 官方卡就是授权中心里的一个账号：账号 id 就是供应商 id
+        (
+            CardKind::KimiOfficial,
+            Some(CardAccount {
+                service: Service::Kimi,
+                account_id: Some(provider.id.clone()),
+                binding: AccountBinding::Explicit,
+                unresolved: None,
+                bound_raw: Some(provider.id.clone()),
+            }),
+        )
     } else {
         (CardKind::Plain, None)
     };
@@ -525,6 +548,7 @@ pub fn identify(app: &AppType, provider: &Provider, runtime: &QuotaRuntime) -> C
         subtitle_fallback,
         usage,
         copilot,
+        copilot_proxy_account,
         copilot_binding: provider
             .meta
             .as_ref()

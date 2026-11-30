@@ -2152,6 +2152,54 @@ mod tests {
     use tempfile::tempdir;
     use tokio::sync::Notify;
 
+    /// Copilot CLI 当前登录在授权中心里对应哪个账号：按用户名和域名找，不分大小写；
+    /// 同名不同域是两个账号，找不到为 `None`。
+    #[test]
+    fn account_id_on_disk_matches_login_and_domain_case_insensitively() {
+        let dir = tempdir().unwrap();
+        let account = |login: &str, id: u64, domain: &str| {
+            serde_json::json!({
+                "github_token": "ghu_x",
+                "user": { "login": login, "id": id },
+                "authenticated_at": 100,
+                "github_domain": domain,
+            })
+        };
+        std::fs::write(
+            dir.path().join("copilot_auth.json"),
+            serde_json::json!({
+                "version": 3,
+                "default_account_id": "1",
+                "accounts": {
+                    "1": account("Octo", 1, "github.com"),
+                    "ghe.example.com:2": account("octo", 2, "ghe.example.com"),
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let find = |login: &str, domain: &str| account_id_on_disk(dir.path(), login, domain);
+
+        assert_eq!(find("octo", "github.com").as_deref(), Some("1"));
+        assert_eq!(find("OCTO", "GitHub.com").as_deref(), Some("1"));
+        assert_eq!(
+            find("octo", "ghe.example.com").as_deref(),
+            Some("ghe.example.com:2")
+        );
+        assert_eq!(find("other", "github.com"), None);
+        assert_eq!(find("octo", "other.example.com"), None);
+
+        // 没有账号表、旧的单账号格式：都找不到
+        let empty = tempdir().unwrap();
+        assert_eq!(account_id_on_disk(empty.path(), "octo", "github.com"), None);
+        std::fs::write(
+            empty.path().join("copilot_auth.json"),
+            serde_json::json!({ "version": 1, "github_token": "ghu_x" }).to_string(),
+        )
+        .unwrap();
+        assert_eq!(account_id_on_disk(empty.path(), "octo", "github.com"), None);
+    }
+
     #[test]
     fn extracts_model_capabilities_and_supported_endpoints() {
         let item: CopilotModelsResponseItem = serde_json::from_value(serde_json::json!({

@@ -316,13 +316,11 @@
             },
             "quotaTestSource": {
               "key": {
-                "kind": "provider",
-                "app": "claude",
-                "providerId": "cached-usage-provider"
+                "kind": "clientLogin",
+                "app": "claude"
               },
               "display": {
-                "kind": "script",
-                "multiPlan": false
+                "kind": "clientLogin"
               },
               "autoQueryMinutes": 0
             }
@@ -353,13 +351,11 @@
             },
             "quotaTestSource": {
               "key": {
-                "kind": "provider",
-                "app": "claude",
-                "providerId": "cached-usage-provider"
+                "kind": "clientLogin",
+                "app": "claude"
               },
               "display": {
-                "kind": "script",
-                "multiPlan": false
+                "kind": "clientLogin"
               },
               "autoQueryMinutes": 0
             }
@@ -4300,15 +4296,13 @@
             },
             "quotaTestSource": {
               "key": {
-                "kind": "provider",
-                "app": "claude",
-                "providerId": "xai-oauth"
+                "kind": "clientLogin",
+                "app": "claude"
               },
               "display": {
-                "kind": "xaiAccount",
-                "accountId": null
+                "kind": "clientLogin"
               },
-              "autoQueryMinutes": 5
+              "autoQueryMinutes": 0
             }
           },
           "signedIn": {
@@ -4342,15 +4336,13 @@
             },
             "quotaTestSource": {
               "key": {
-                "kind": "account",
-                "service": "xai",
-                "accountId": "xai-default"
+                "kind": "clientLogin",
+                "app": "claude"
               },
               "display": {
-                "kind": "xaiAccount",
-                "accountId": null
+                "kind": "clientLogin"
               },
-              "autoQueryMinutes": 5
+              "autoQueryMinutes": 0
             }
           }
         },
@@ -4578,15 +4570,13 @@
             },
             "quotaTestSource": {
               "key": {
-                "kind": "provider",
-                "app": "claude",
-                "providerId": "codex-oauth-with-template"
+                "kind": "clientLogin",
+                "app": "claude"
               },
               "display": {
-                "kind": "codexAccount",
-                "accountId": null
+                "kind": "clientLogin"
               },
-              "autoQueryMinutes": 5
+              "autoQueryMinutes": 0
             }
           },
           "signedIn": {
@@ -4620,15 +4610,13 @@
             },
             "quotaTestSource": {
               "key": {
-                "kind": "account",
-                "service": "codex",
-                "accountId": "cx-default"
+                "kind": "clientLogin",
+                "app": "claude"
               },
               "display": {
-                "kind": "codexAccount",
-                "accountId": null
+                "kind": "clientLogin"
               },
-              "autoQueryMinutes": 5
+              "autoQueryMinutes": 0
             }
           }
         }
@@ -6171,13 +6159,11 @@
             },
             "quotaTestSource": {
               "key": {
-                "kind": "provider",
-                "app": "claude",
-                "providerId": "relay-official-template"
+                "kind": "clientLogin",
+                "app": "claude"
               },
               "display": {
-                "kind": "script",
-                "multiPlan": false
+                "kind": "clientLogin"
               },
               "autoQueryMinutes": 0
             }
@@ -6208,15 +6194,751 @@
             },
             "quotaTestSource": {
               "key": {
-                "kind": "provider",
-                "app": "claude",
-                "providerId": "relay-official-template"
+                "kind": "clientLogin",
+                "app": "claude"
               },
               "display": {
-                "kind": "script",
-                "multiPlan": false
+                "kind": "clientLogin"
               },
               "autoQueryMinutes": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "relay-official-template",
+        "name": "relay-official-template",
+        "settingsConfig": {
+          "env": {
+            "ANTHROPIC_BASE_URL": "https://relay.example"
+          }
+        },
+        "meta": {
+          "usage_script": {
+            "enabled": false,
+            "language": "javascript",
+            "code": "",
+            "templateType": "official_subscription"
+          }
+        },
+        "category": "third_party"
+      },
+      "resolved": {
+        "claude": {
+          "signedOut": {
+            "identity": {
+              "official": false,
+              "kind": "plain",
+              "account": null,
+              "subtitleFallback": null,
+              "usage": {
+                "configurable": true,
+                "defaultEnabled": false,
+                "templates": "script"
+              }
+            },
+            "quotaSource": null,
+            "quotaTestSource": {
+              "key": {
+                "kind": "clientLogin",
+                "app": "claude"
+              },
+              "display": {
+                "kind": "clientLogin"
+              },
+              "autoQueryMinutes": 0
+            }
+          },
+          "signedIn": {
+            "identity": {
+              "official": false,
+              "kind": "plain",
+              "account": null,
+              "subtitleFallback": null,
+              "usage": {
+                "configurable": true,
+                "defaultEnabled": false,
+                "templates": "script"
+              }
+            },
+            "quotaSource": null,
+            "quotaTestSource": {
+              "key": {
+                "kind": "clientLogin",
+                "app": "claude"
+              },
+              "display": {
+                "kind": "clientLogin"
+              },
+              "autoQueryMinutes": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "stale-copilot-codex-oauth",
+        "name": "stale-copilot-codex-oauth",
+        "settingsConfig": {
+          "env": {
+            "ANTHROPIC_BASE_URL": "https://relay.example"
+          }
+        },
+        "meta": {
+          "providerType": "codex_oauth",
+          "authBinding": {
+            "source": "managed_account",
+            "authProvider": "codex_oauth",
+            "accountId": "cx-1"
+          },
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "templateType": "github_copilot"
+          }
+        },
+        "category": "third_party"
+      },
+      "resolved": {
+        "claude": {
+          "signedOut": {
+            "identity": {
+              "official": false,
+              "kind": "codexOAuth",
+              "account": {
+                "service": "codex",
+                "accountId": "cx-1",
+                "binding": "explicit",
+                "unresolved": null
+              },
+              "subtitleFallback": null,
+              "usage": {
+                "configurable": false,
+                "defaultEnabled": false,
+                "templates": "copilot"
+              }
+            },
+            "quotaSource": {
+              "key": {
+                "kind": "provider",
+                "app": "claude",
+                "providerId": "stale-copilot-codex-oauth"
+              },
+              "display": {
+                "kind": "copilot",
+                "accountId": null
+              },
+              "autoQueryMinutes": 5
+            },
+            "quotaTestSource": {
+              "key": {
+                "kind": "provider",
+                "app": "claude",
+                "providerId": "stale-copilot-codex-oauth"
+              },
+              "display": {
+                "kind": "copilot",
+                "accountId": null
+              },
+              "autoQueryMinutes": 5
+            }
+          },
+          "signedIn": {
+            "identity": {
+              "official": false,
+              "kind": "codexOAuth",
+              "account": {
+                "service": "codex",
+                "accountId": "cx-1",
+                "binding": "explicit",
+                "unresolved": null
+              },
+              "subtitleFallback": null,
+              "usage": {
+                "configurable": false,
+                "defaultEnabled": false,
+                "templates": "copilot"
+              }
+            },
+            "quotaSource": {
+              "key": {
+                "kind": "account",
+                "service": "copilot",
+                "accountId": "gh-default"
+              },
+              "display": {
+                "kind": "copilot",
+                "accountId": null
+              },
+              "autoQueryMinutes": 5
+            },
+            "quotaTestSource": {
+              "key": {
+                "kind": "account",
+                "service": "copilot",
+                "accountId": "gh-default"
+              },
+              "display": {
+                "kind": "copilot",
+                "accountId": null
+              },
+              "autoQueryMinutes": 5
+            }
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "stale-copilot-codex-official",
+        "name": "stale-copilot-codex-official",
+        "settingsConfig": {
+          "auth": {},
+          "config": ""
+        },
+        "meta": {
+          "authBinding": {
+            "source": "managed_account",
+            "authProvider": "codex_oauth",
+            "accountId": "cx-1"
+          },
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "templateType": "github_copilot"
+          }
+        },
+        "category": "official"
+      },
+      "resolved": {
+        "codex": {
+          "signedOut": {
+            "identity": {
+              "official": true,
+              "kind": "codexAccount",
+              "account": {
+                "service": "codex",
+                "accountId": "cx-1",
+                "binding": "explicit",
+                "unresolved": null
+              },
+              "subtitleFallback": null,
+              "usage": {
+                "configurable": false,
+                "defaultEnabled": true,
+                "templates": "copilot"
+              }
+            },
+            "quotaSource": {
+              "key": {
+                "kind": "provider",
+                "app": "codex",
+                "providerId": "stale-copilot-codex-official"
+              },
+              "display": {
+                "kind": "copilot",
+                "accountId": null
+              },
+              "autoQueryMinutes": 5
+            },
+            "quotaTestSource": {
+              "key": {
+                "kind": "provider",
+                "app": "codex",
+                "providerId": "stale-copilot-codex-official"
+              },
+              "display": {
+                "kind": "copilot",
+                "accountId": null
+              },
+              "autoQueryMinutes": 5
+            }
+          },
+          "signedIn": {
+            "identity": {
+              "official": true,
+              "kind": "codexAccount",
+              "account": {
+                "service": "codex",
+                "accountId": "cx-1",
+                "binding": "explicit",
+                "unresolved": null
+              },
+              "subtitleFallback": null,
+              "usage": {
+                "configurable": false,
+                "defaultEnabled": true,
+                "templates": "copilot"
+              }
+            },
+            "quotaSource": {
+              "key": {
+                "kind": "account",
+                "service": "copilot",
+                "accountId": "gh-default"
+              },
+              "display": {
+                "kind": "copilot",
+                "accountId": null
+              },
+              "autoQueryMinutes": 5
+            },
+            "quotaTestSource": {
+              "key": {
+                "kind": "account",
+                "service": "copilot",
+                "accountId": "gh-default"
+              },
+              "display": {
+                "kind": "copilot",
+                "accountId": null
+              },
+              "autoQueryMinutes": 5
+            }
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "stale-copilot-claude-bound",
+        "name": "stale-copilot-claude-bound",
+        "settingsConfig": {
+          "env": {}
+        },
+        "meta": {
+          "authBinding": {
+            "source": "managed_account",
+            "authProvider": "claude_official",
+            "accountId": "acct-1"
+          },
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "templateType": "github_copilot"
+          }
+        },
+        "category": "official"
+      },
+      "resolved": {
+        "claude": {
+          "signedOut": {
+            "identity": {
+              "official": true,
+              "kind": "claudeAccount",
+              "account": {
+                "service": "claude",
+                "accountId": "acct-1",
+                "binding": "explicit",
+                "unresolved": null
+              },
+              "subtitleFallback": null,
+              "usage": {
+                "configurable": false,
+                "defaultEnabled": true,
+                "templates": "copilot"
+              }
+            },
+            "quotaSource": {
+              "key": {
+                "kind": "provider",
+                "app": "claude",
+                "providerId": "stale-copilot-claude-bound"
+              },
+              "display": {
+                "kind": "copilot",
+                "accountId": null
+              },
+              "autoQueryMinutes": 5
+            },
+            "quotaTestSource": {
+              "key": {
+                "kind": "provider",
+                "app": "claude",
+                "providerId": "stale-copilot-claude-bound"
+              },
+              "display": {
+                "kind": "copilot",
+                "accountId": null
+              },
+              "autoQueryMinutes": 5
+            }
+          },
+          "signedIn": {
+            "identity": {
+              "official": true,
+              "kind": "claudeAccount",
+              "account": {
+                "service": "claude",
+                "accountId": "acct-1",
+                "binding": "explicit",
+                "unresolved": null
+              },
+              "subtitleFallback": null,
+              "usage": {
+                "configurable": false,
+                "defaultEnabled": true,
+                "templates": "copilot"
+              }
+            },
+            "quotaSource": {
+              "key": {
+                "kind": "account",
+                "service": "copilot",
+                "accountId": "gh-default"
+              },
+              "display": {
+                "kind": "copilot",
+                "accountId": null
+              },
+              "autoQueryMinutes": 5
+            },
+            "quotaTestSource": {
+              "key": {
+                "kind": "account",
+                "service": "copilot",
+                "accountId": "gh-default"
+              },
+              "display": {
+                "kind": "copilot",
+                "accountId": null
+              },
+              "autoQueryMinutes": 5
+            }
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "stale-copilot-grok-bound",
+        "name": "stale-copilot-grok-bound",
+        "settingsConfig": {
+          "config": ""
+        },
+        "meta": {
+          "authBinding": {
+            "source": "managed_account",
+            "authProvider": "xai_oauth",
+            "accountId": "xai-1"
+          },
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "templateType": "github_copilot"
+          }
+        },
+        "category": "official"
+      },
+      "resolved": {
+        "grokbuild": {
+          "signedOut": {
+            "identity": {
+              "official": true,
+              "kind": "grokAccount",
+              "account": {
+                "service": "xai",
+                "accountId": "xai-1",
+                "binding": "explicit",
+                "unresolved": null
+              },
+              "subtitleFallback": null,
+              "usage": {
+                "configurable": false,
+                "defaultEnabled": true,
+                "templates": "copilot"
+              }
+            },
+            "quotaSource": {
+              "key": {
+                "kind": "provider",
+                "app": "grokbuild",
+                "providerId": "stale-copilot-grok-bound"
+              },
+              "display": {
+                "kind": "copilot",
+                "accountId": null
+              },
+              "autoQueryMinutes": 5
+            },
+            "quotaTestSource": {
+              "key": {
+                "kind": "provider",
+                "app": "grokbuild",
+                "providerId": "stale-copilot-grok-bound"
+              },
+              "display": {
+                "kind": "copilot",
+                "accountId": null
+              },
+              "autoQueryMinutes": 5
+            }
+          },
+          "signedIn": {
+            "identity": {
+              "official": true,
+              "kind": "grokAccount",
+              "account": {
+                "service": "xai",
+                "accountId": "xai-1",
+                "binding": "explicit",
+                "unresolved": null
+              },
+              "subtitleFallback": null,
+              "usage": {
+                "configurable": false,
+                "defaultEnabled": true,
+                "templates": "copilot"
+              }
+            },
+            "quotaSource": {
+              "key": {
+                "kind": "account",
+                "service": "copilot",
+                "accountId": "gh-default"
+              },
+              "display": {
+                "kind": "copilot",
+                "accountId": null
+              },
+              "autoQueryMinutes": 5
+            },
+            "quotaTestSource": {
+              "key": {
+                "kind": "account",
+                "service": "copilot",
+                "accountId": "gh-default"
+              },
+              "display": {
+                "kind": "copilot",
+                "accountId": null
+              },
+              "autoQueryMinutes": 5
+            }
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "stale-copilot-workbuddy",
+        "name": "stale-copilot-workbuddy",
+        "settingsConfig": {},
+        "meta": {
+          "authBinding": {
+            "source": "managed_account",
+            "authProvider": "workbuddy_account",
+            "accountId": "wb-1"
+          },
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "templateType": "github_copilot"
+          }
+        },
+        "category": "official"
+      },
+      "resolved": {
+        "workbuddy": {
+          "signedOut": {
+            "identity": {
+              "official": true,
+              "kind": "workbuddyOfficial",
+              "account": {
+                "service": "workbuddy",
+                "accountId": "wb-1",
+                "binding": "explicit",
+                "unresolved": null
+              },
+              "subtitleFallback": null,
+              "usage": {
+                "configurable": false,
+                "defaultEnabled": false,
+                "templates": "copilot"
+              }
+            },
+            "quotaSource": {
+              "key": {
+                "kind": "provider",
+                "app": "workbuddy",
+                "providerId": "stale-copilot-workbuddy"
+              },
+              "display": {
+                "kind": "copilot",
+                "accountId": null
+              },
+              "autoQueryMinutes": 5
+            },
+            "quotaTestSource": {
+              "key": {
+                "kind": "provider",
+                "app": "workbuddy",
+                "providerId": "stale-copilot-workbuddy"
+              },
+              "display": {
+                "kind": "copilot",
+                "accountId": null
+              },
+              "autoQueryMinutes": 5
+            }
+          },
+          "signedIn": {
+            "identity": {
+              "official": true,
+              "kind": "workbuddyOfficial",
+              "account": {
+                "service": "workbuddy",
+                "accountId": "wb-1",
+                "binding": "explicit",
+                "unresolved": null
+              },
+              "subtitleFallback": null,
+              "usage": {
+                "configurable": false,
+                "defaultEnabled": false,
+                "templates": "copilot"
+              }
+            },
+            "quotaSource": {
+              "key": {
+                "kind": "account",
+                "service": "copilot",
+                "accountId": "gh-default"
+              },
+              "display": {
+                "kind": "copilot",
+                "accountId": null
+              },
+              "autoQueryMinutes": 5
+            },
+            "quotaTestSource": {
+              "key": {
+                "kind": "account",
+                "service": "copilot",
+                "accountId": "gh-default"
+              },
+              "display": {
+                "kind": "copilot",
+                "accountId": null
+              },
+              "autoQueryMinutes": 5
+            }
+          }
+        }
+      }
+    },
+    {
+      "provider": {
+        "id": "stale-copilot-codebuddy",
+        "name": "stale-copilot-codebuddy",
+        "settingsConfig": {},
+        "meta": {
+          "authBinding": {
+            "source": "managed_account",
+            "authProvider": "codebuddy_oauth",
+            "accountId": "cb-1"
+          },
+          "usage_script": {
+            "enabled": true,
+            "language": "javascript",
+            "code": "",
+            "templateType": "github_copilot"
+          }
+        },
+        "category": "official"
+      },
+      "resolved": {
+        "codebuddy": {
+          "signedOut": {
+            "identity": {
+              "official": true,
+              "kind": "codebuddyOfficial",
+              "account": {
+                "service": "codebuddy",
+                "accountId": "cb-1",
+                "binding": "explicit",
+                "unresolved": null
+              },
+              "subtitleFallback": null,
+              "usage": {
+                "configurable": false,
+                "defaultEnabled": false,
+                "templates": "copilot"
+              }
+            },
+            "quotaSource": {
+              "key": {
+                "kind": "provider",
+                "app": "codebuddy",
+                "providerId": "stale-copilot-codebuddy"
+              },
+              "display": {
+                "kind": "copilot",
+                "accountId": null
+              },
+              "autoQueryMinutes": 5
+            },
+            "quotaTestSource": {
+              "key": {
+                "kind": "provider",
+                "app": "codebuddy",
+                "providerId": "stale-copilot-codebuddy"
+              },
+              "display": {
+                "kind": "copilot",
+                "accountId": null
+              },
+              "autoQueryMinutes": 5
+            }
+          },
+          "signedIn": {
+            "identity": {
+              "official": true,
+              "kind": "codebuddyOfficial",
+              "account": {
+                "service": "codebuddy",
+                "accountId": "cb-1",
+                "binding": "explicit",
+                "unresolved": null
+              },
+              "subtitleFallback": null,
+              "usage": {
+                "configurable": false,
+                "defaultEnabled": false,
+                "templates": "copilot"
+              }
+            },
+            "quotaSource": {
+              "key": {
+                "kind": "account",
+                "service": "copilot",
+                "accountId": "gh-default"
+              },
+              "display": {
+                "kind": "copilot",
+                "accountId": null
+              },
+              "autoQueryMinutes": 5
+            },
+            "quotaTestSource": {
+              "key": {
+                "kind": "account",
+                "service": "copilot",
+                "accountId": "gh-default"
+              },
+              "display": {
+                "kind": "copilot",
+                "accountId": null
+              },
+              "autoQueryMinutes": 5
             }
           }
         }

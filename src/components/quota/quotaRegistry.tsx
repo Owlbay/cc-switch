@@ -7,7 +7,7 @@ import {
 } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import type { Provider, UsageResult } from "@/types";
+import type { Provider } from "@/types";
 import type { AppId } from "@/lib/api/types";
 import type {
   ProviderQuotaSource,
@@ -28,7 +28,6 @@ import {
   useCopilotQuota,
   type CopilotQuota,
 } from "@/lib/query/copilot";
-import { scriptUsageQuery } from "@/lib/query/queries";
 import {
   fetchQuotaManually,
   type QuotaQuerySpec,
@@ -55,7 +54,6 @@ import {
 } from "@/lib/query/subscription";
 import type { SubscriptionQuota } from "@/types/subscription";
 import { extractErrorMessage } from "@/utils/errorUtils";
-import { formatUsageDataSummary } from "@/utils/usageDisplay";
 import CopilotCliQuotaFooter from "@/components/CopilotCliQuotaFooter";
 import UsageFooter from "@/components/UsageFooter";
 import { KIMI_OAUTH_STATUS_KEY } from "@/components/providers/forms/hooks/useKimiOAuth";
@@ -271,28 +269,6 @@ function copilotTestOutcome(
       : null,
   ];
   return { ok: true, summary: parts.filter(Boolean).join(" ") };
-}
-
-/** 脚本额度的「测试」摘要：各套餐一句。 */
-function scriptTestOutcome(
-  result: UsageResult | null,
-  t: TFunction,
-): QuotaTestOutcome {
-  if (!result?.success || !result.data || result.data.length === 0) {
-    return { ok: false, reason: result?.error ?? null };
-  }
-  return {
-    ok: true,
-    summary: result.data
-      .map((plan) =>
-        formatUsageDataSummary(plan, {
-          invalid: t("usage.invalid"),
-          remaining: t("usage.remaining"),
-          used: t("usage.used"),
-        }),
-      )
-      .join(","),
-  };
 }
 
 /** 正在用的那张卡按后端给的间隔定时重查；间隔为 0 就不定时重查。 */
@@ -709,11 +685,6 @@ export const QUOTA_REGISTRY = {
         usageEnabled={true}
         inline={true}
       />
-    ),
-    // 卡上存着官方模板的第三方卡：照卡片走脚本查询路径（后端按存的模板取数）
-    test: queryTest(
-      ({ provider, appId }) => scriptUsageQuery(provider.id, appId),
-      scriptTestOutcome,
     ),
   }),
 } satisfies { [K in QuotaKind]: QuotaRegistration<K> };

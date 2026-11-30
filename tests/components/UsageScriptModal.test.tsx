@@ -466,43 +466,59 @@ describe("UsageScriptModal tests the quota source the backend resolved", () => {
     }
   });
 
-  // 第三方卡上存着官方订阅模板：卡片走的是脚本查询路径（后端按存的模板取数），测试照它
-  it("runs the card's script query for a third-party card saved with the official template", async () => {
-    const { usageApi } = await import("@/lib/api");
-    const result = {
-      success: true,
-      data: [{ planName: "weekly", total: 100, used: 42, unit: "%" }],
-    };
-    const query = vi
-      .spyOn(usageApi, "query")
-      .mockResolvedValue(
-        result as unknown as Awaited<ReturnType<typeof usageApi.query>>,
-      );
-    try {
-      const client = renderCardModal("claude", {
-        id: "relay-official-template",
-        name: "Relay",
-        category: "third_party",
-        settingsConfig: {
-          env: { ANTHROPIC_BASE_URL: "https://relay.example" },
-        },
-        meta: { usage_script: official("official_subscription") },
-      });
+  // 第三方卡上存着官方订阅模板：「测试」直接查这个应用的客户端登录，不看卡上存的开关
+  // （存的开关关着、在弹窗里刚打开还没保存时，测试照样能查）
+  it.each([true, false])(
+    "queries the client login for a third-party card saved with the official template (enabled=%s)",
+    async (enabled) => {
+      const { subscriptionApi } = await import("@/lib/api/subscription");
+      const { usageApi } = await import("@/lib/api");
+      const quota = subscriptionQuota as unknown as Awaited<
+        ReturnType<typeof subscriptionApi.getQuota>
+      >;
+      const getQuota = vi
+        .spyOn(subscriptionApi, "getQuota")
+        .mockResolvedValue(quota);
+      const scriptQuery = vi.spyOn(usageApi, "query");
+      const success = vi.spyOn(toast, "success").mockImplementation(() => "");
+      try {
+        const client = renderCardModal("claude", {
+          id: "relay-official-template",
+          name: "Relay",
+          category: "third_party",
+          settingsConfig: {
+            env: { ANTHROPIC_BASE_URL: "https://relay.example" },
+          },
+          meta: {
+            usage_script: { ...official("official_subscription"), enabled },
+          },
+        });
 
-      await userEvent.click(testButton());
+        if (!enabled) {
+          // 开关关着时「测试」不可点：先在弹窗里打开（还没保存），第一次打开要确认一次
+          await userEvent.click(screen.getByRole("switch"));
+          await userEvent.click(
+            screen.getByRole("button", { name: "confirm.usage.confirm" }),
+          );
+        }
+        await userEvent.click(testButton());
 
-      expect(query).toHaveBeenCalledWith(
-        "relay-official-template",
-        "claude",
-        "manual",
-      );
-      expect(
-        client.getQueryData(["usage", "relay-official-template", "claude"]),
-      ).toBe(result);
-    } finally {
-      query.mockRestore();
-    }
-  });
+        expect(getQuota).toHaveBeenCalledWith("claude", "manual");
+        expect(scriptQuery).not.toHaveBeenCalled();
+        expect(client.getQueryData(["subscription", "quota", "claude"])).toBe(
+          quota,
+        );
+        expect(success).toHaveBeenCalledWith(
+          "usageScript.testSuccessweekly: 42%",
+          expect.anything(),
+        );
+      } finally {
+        getQuota.mockRestore();
+        scriptQuery.mockRestore();
+        success.mockRestore();
+      }
+    },
+  );
 });
 
 /**

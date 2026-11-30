@@ -24,7 +24,7 @@ use tauri::{Emitter, Manager};
 use crate::app_config::AppType;
 use crate::error::AppError;
 use crate::provider::Provider;
-use crate::provider_identity::{self, CardAccount};
+use crate::provider_identity::{self, CardAccount, CardKind};
 use crate::provider_kind::ProviderKind;
 use crate::services::quota::{
     self, CopilotQuota, QuotaAccountService, QuotaFailureKind, QuotaRaw, QuotaRuntime, QuotaSource,
@@ -1423,7 +1423,14 @@ fn provider_account_label(
         return None;
     }
     let account = identity.account.as_ref()?;
-    accounts.label(account).or_else(|| {
+    // 没绑号的 Antigravity 官方卡跟 agy 当前登录：托盘不写它（用户在终端里换号后，这里
+    // 手头只有上一次读到的登录，会一直写旧号）
+    let own = if identity.kind == CardKind::AgyOfficial && !account.is_explicit() {
+        None
+    } else {
+        accounts.label(account)
+    };
+    own.or_else(|| {
         let fallback = identity.subtitle_fallback.as_ref()?;
         (!account.is_explicit())
             .then(|| accounts.label(fallback))

@@ -3110,10 +3110,62 @@ fn account_hints_follow_the_card_identity() {
         Some("github.com")
     );
 
-    // 没绑号的 Antigravity 官方卡跟 agy 当前登录：读到过登着谁就写它
+    // 没绑号的 Antigravity 官方卡跟 agy 当前登录：托盘手头只有上一次读到的登录，不写它
     assert_eq!(
         provider_hint(&AppType::Agy, &agy_official_provider(None, None), &accounts).as_deref(),
+        Some("antigravity.google")
+    );
+    // 绑了号的照写
+    assert_eq!(
+        provider_hint(
+            &AppType::Agy,
+            &agy_official_provider(Some("agy-1"), None),
+            &accounts
+        )
+        .as_deref(),
         Some("me@gmail.test")
+    );
+
+    // 用量模板还留着 Copilot 的 Codex OAuth 旧卡：写它实际用的 ChatGPT 账号，读不到也不
+    // 换成 GitHub 账号
+    let codex_stale = |account_id: &str| {
+        card(serde_json::json!({
+            "id": "claude-codex",
+            "name": "Codex",
+            "websiteUrl": "https://openai.com/chatgpt/pricing",
+            "settingsConfig": { "env": { "ANTHROPIC_BASE_URL": "https://chatgpt.com/backend-api/codex" } },
+            "meta": {
+                "providerType": "codex_oauth",
+                "authBinding": {
+                    "source": "managed_account",
+                    "authProvider": "codex_oauth",
+                    "accountId": account_id
+                },
+                "usage_script": {
+                    "enabled": true,
+                    "language": "javascript",
+                    "code": "",
+                    "templateType": "github_copilot"
+                }
+            },
+        }))
+    };
+    let with_codex = TrayAccountLabels {
+        codex: HashMap::from([("cx-1".to_string(), "work@openai.test".to_string())]),
+        copilot: HashMap::from([("gh-1".to_string(), "octocat".to_string())]),
+        quota: QuotaRuntime {
+            copilot_default_account: Some("gh-1".to_string()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert_eq!(
+        provider_hint(&AppType::Claude, &codex_stale("cx-1"), &with_codex).as_deref(),
+        Some("work@openai.test")
+    );
+    assert_eq!(
+        provider_hint(&AppType::Claude, &codex_stale("deleted"), &with_codex).as_deref(),
+        Some("openai.com")
     );
 
     // 没写 category、也没有自定义地址的 Claude 卡是官方卡：绑的号照写
