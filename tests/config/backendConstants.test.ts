@@ -31,8 +31,13 @@ import {
 } from "@/utils/codexConfigUtils";
 import {
   QUOTA_ACCOUNT_SERVICES,
+  QUOTA_COPILOT_ITEMS,
   QUOTA_DISPLAY_KINDS,
+  QUOTA_LINE_SUBJECT_KINDS,
+  QUOTA_LINE_VALUE_KINDS,
   QUOTA_SHAPES,
+  QUOTA_TIER_GROUPS,
+  QUOTA_VIEW_STATUSES,
 } from "@/lib/api/subscription";
 import {
   ACCOUNT_BINDINGS,
@@ -149,6 +154,19 @@ describe("frontend copies of backend constants", () => {
     );
     expect([...QUOTA_FAILURE_KINDS]).toEqual(backend.quotaEnums.failureKinds);
     expect([...QUOTA_SHAPES]).toEqual(backend.quotaEnums.shapes);
+  });
+
+  // 额度展示模型（`get_quota_view`）里的枚举：状态、档位分组、Copilot 的三项、行的主体和数值
+  it("knows every status, tier group, line subject and line value of the quota presentation model", () => {
+    expect([...QUOTA_VIEW_STATUSES]).toEqual(backend.quotaEnums.viewStatuses);
+    expect([...QUOTA_TIER_GROUPS]).toEqual(backend.quotaEnums.tierGroups);
+    expect([...QUOTA_COPILOT_ITEMS]).toEqual(backend.quotaEnums.copilotItems);
+    expect([...QUOTA_LINE_SUBJECT_KINDS]).toEqual(
+      backend.quotaEnums.lineSubjectKinds,
+    );
+    expect([...QUOTA_LINE_VALUE_KINDS]).toEqual(
+      backend.quotaEnums.lineValueKinds,
+    );
   });
 
   // 卡片身份的枚举同样照后端的：种类、账号怎么定、定不出的原因、用量配置给哪些模板

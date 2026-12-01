@@ -144,7 +144,6 @@ pub struct WorkBuddyQuota {
 
 /// 查额度前在阻塞线程里收集的上下文。
 pub(super) struct QuotaContext {
-    pub cached: Option<WorkBuddyQuotaSnapshot>,
     pub current: bool,
     pub running: bool,
     /// 当前登录是企业号
@@ -159,11 +158,15 @@ pub(super) enum FetchError {
     Failed(String),
 }
 
-/// 这个账号的套餐与积分。别的号直接给账号表里存的上次结果；当前号在 WorkBuddy 运行时经
-/// WBIPC 查一次并写回账号表。多久之内不重查由统一刷新入口决定，这里每次都真的查。
+/// 这个账号的套餐与积分。别的号直接给上次的结果；当前号在 WorkBuddy 运行时经 WBIPC 查
+/// 一次并写回账号表（落盘只在这一处）。多久之内不重查由统一刷新入口决定，这里每次都真的查。
+///
+/// `last_known` 是这个号上一次查到的结果，由调用方从额度仓库取（`quota::last_known`；
+/// 重启后仓库从账号表装回）——这里不读账号表里存的那份。
 pub async fn account_quota(
     manager: Arc<WorkBuddyAccountManager>,
     account_id: String,
+    last_known: Option<WorkBuddyQuotaSnapshot>,
 ) -> Result<WorkBuddyQuota, QuotaFetchError> {
     // 同一时间只开一条会话
     let _gate = manager.quota_gate.lock().await;
@@ -187,14 +190,14 @@ pub async fn account_quota(
     };
     if !ctx.current {
         return Ok(reply(
-            ctx.cached.clone(),
+            last_known.clone(),
             Some(QuotaUnavailable::NotCurrent),
             None,
         ));
     }
     if !ctx.running {
         return Ok(reply(
-            ctx.cached.clone(),
+            last_known.clone(),
             Some(QuotaUnavailable::NotRunning),
             None,
         ));
@@ -214,31 +217,45 @@ pub async fn account_quota(
             } else {
                 // 查询期间 WorkBuddy 换了号：这份结果不属于它，丢掉
                 Ok(reply(
-                    ctx.cached.clone(),
+                    last_known.clone(),
                     Some(QuotaUnavailable::NotCurrent),
                     None,
                 ))
             }
         }
         Err(FetchError::NotRunning) => Ok(reply(
-            ctx.cached.clone(),
+            last_known.clone(),
             Some(QuotaUnavailable::NotRunning),
             None,
         )),
         Err(FetchError::NotSignedIn) => Ok(reply(
-            ctx.cached.clone(),
+            last_known.clone(),
             Some(QuotaUnavailable::NotSignedIn),
             None,
         )),
         Err(FetchError::Failed(message)) => {
             log::warn!("[WorkBuddyAccount] 经 WorkBuddy 查询额度失败: {message}");
             Ok(reply(
-                ctx.cached.clone(),
+                last_known.clone(),
                 Some(QuotaUnavailable::Failed),
                 Some(message),
             ))
         }
     }
+}
+
+/// 账号表里存的这个号上一次查到的额度。只给额度仓库装回数据用（`services::quota` 的
+/// `load_persisted`）：别处要这个号上一次的额度，问 `quota::last_known`。
+pub async fn persisted_quota(
+    manager: Arc<WorkBuddyAccountManager>,
+    account_id: String,
+) -> Option<WorkBuddyQuotaSnapshot> {
+    blocking(&manager, move |manager| {
+        Ok(manager.persisted_quota(&account_id))
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// 这个号现在是不是 WorkBuddy 登着的那个（只读本地登录状态，不连 WorkBuddy）。

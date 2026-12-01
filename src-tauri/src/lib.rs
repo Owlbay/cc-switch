@@ -1653,6 +1653,7 @@ pub fn run() {
             // subscription quota
             commands::get_subscription_quota,
             commands::quota_store_snapshot,
+            commands::get_quota_view,
             commands::get_codex_oauth_quota,
             commands::get_codex_oauth_models,
             commands::get_xai_oauth_models,

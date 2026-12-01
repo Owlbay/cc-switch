@@ -267,6 +267,10 @@ pub struct CardIdentity {
     /// 卡上绑定的 GitHub 账号原样（不管这张卡是哪种）
     #[serde(skip)]
     copilot_binding: Option<String>,
+    /// 卡上的 category 标的是官方（预设或保存逻辑写的）。和 `official` 不同：那个还按
+    /// 配置认（没有自定义地址 / API Key 也算）
+    #[serde(skip)]
+    declared_official: bool,
 }
 
 impl CardIdentity {
@@ -286,6 +290,12 @@ impl CardIdentity {
     /// 账号：这种卡恒查 Copilot 额度，不管副标题按哪种卡写。
     pub fn copilot_proxy_account(&self) -> Option<&CardAccount> {
         self.copilot_proxy_account.as_ref()
+    }
+
+    /// 卡上的 category 标的是官方。额度来源解析在授权中心里定不出账号、沿用脚本查询路径
+    /// 时看它（标了官方的卡只有开着官方订阅模板才走脚本路径），不自己读卡上的 category。
+    pub fn declared_official(&self) -> bool {
+        self.declared_official
     }
 
     /// `kind` 这种卡的账号；别的种类为 `None`。
@@ -553,6 +563,7 @@ pub fn identify(app: &AppType, provider: &Provider, runtime: &QuotaRuntime) -> C
             .meta
             .as_ref()
             .and_then(|meta| meta.managed_account_id_for(TEMPLATE_GITHUB_COPILOT)),
+        declared_official: provider.has_official_category(),
     }
 }
 

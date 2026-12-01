@@ -2,7 +2,13 @@
 //!
 //! 各额度查询命令、托盘悬停、托盘面板都经统一刷新入口（[`refresh`]）取数，结果由它写入；
 //! 系统托盘构建菜单时读取。不持久化，进程重启即空，由下一次自动查询或托盘悬停触发的刷新
-//! 重新填充。
+//! 重新填充。例外只有 Antigravity、WorkBuddy 账号表里落盘的“上一次额度”（只有当前登着的
+//! 号能实时查）：那份是备份，仓库里没有这个键的数据时由 [`last_known`] 装回来，别处不直接
+//! 读——`tests::persisted_quota_is_loaded_only_into_the_store` 守着。
+//!
+//! 快照画成什么（档位、百分比、重置时间、余额、失败原因）只在 `view` 里解释一遍，给出与
+//! 语言无关的 [`QuotaPresentation`]（[`view_for_card`] / [`view_for_key`]）；托盘和别的
+//! 展示面只把它写成文字。
 //!
 //! 什么时候真的去查（「只手动查询额度」、复用窗口、强制刷新）只在刷新入口决定，仓库也只有
 //! 它写：`tests::quota_is_written_only_through_refresh` 守着这条边界。
@@ -25,10 +31,13 @@ mod key;
 mod refresh;
 mod source;
 mod store;
+mod view;
 
 #[cfg(test)]
 pub(crate) use copilot::tests::usage as copilot_usage_fixture;
-pub use copilot::{CopilotQuota, COPILOT_UNIT_PREMIUM};
+pub use copilot::CopilotQuota;
+#[cfg(test)]
+pub(crate) use copilot::COPILOT_UNIT_PREMIUM;
 #[cfg(test)]
 pub(crate) use failure::KEEP_LAST_GOOD_MS;
 pub use failure::{classify, QuotaFailureKind, QuotaFetchError};
@@ -36,18 +45,23 @@ pub(crate) use fetch::fetch_copilot;
 pub use forget::{forget_account, forget_client_login, forget_service_accounts, forget_unused};
 pub use key::{QuotaAccountService, QuotaSourceKey};
 pub use refresh::{
-    read, refresh, refresh_interactive, tray_max_age, QuotaRequest, QuotaTrigger, Refreshed,
-    TRAY_HOVER_MAX_AGE,
+    last_known, read, refresh, refresh_interactive, tray_max_age, QuotaRequest, QuotaTrigger,
+    Refreshed, TRAY_HOVER_MAX_AGE,
 };
 pub use source::{
     resolve, resolve_as_enabled, resolve_identified, QuotaDisplay, QuotaRuntime, QuotaSource,
     QuotaSourceSummary,
 };
-#[cfg(test)]
-pub use store::QuotaShape;
-pub use store::{QuotaEntrySummary, QuotaRaw, QuotaStore};
+pub use store::{QuotaEntrySummary, QuotaRaw, QuotaShape, QuotaStore};
 #[cfg(test)]
 pub(crate) use tests::production_part;
+#[cfg(test)]
+pub(crate) use view::left_percent;
+pub use view::{
+    is_almost_out, view_for_card, view_for_key, worst_left, CopilotItem, QuotaLineSubject,
+    QuotaLineValue, QuotaPresentation, QuotaViewLine, QuotaViewStatus, TierGroup,
+    WARN_BELOW_PERCENT,
+};
 
 #[cfg(test)]
 mod tests {
@@ -348,7 +362,13 @@ mod tests {
     }
 
     /// 写仓库的调用：只有刷新入口可以有。
-    const STORE_WRITES: &[&str] = &[".put(", ".put_error(", ".put_at(", ".put_error_at("];
+    const STORE_WRITES: &[&str] = &[
+        ".put(",
+        ".put_error(",
+        ".put_at(",
+        ".put_error_at(",
+        ".restore(",
+    ];
     /// 仓库在别处的名字：`AppState.quota_store`。
     const STORE_FIELD: &str = "quota_store";
     const REFRESH_ENTRY: &str = "refresh.rs";
@@ -370,6 +390,7 @@ mod tests {
             "app_state.quota_store.put(key, quota.clone());",
             "state\n    .quota_store\n    .put(\n        key,\n        raw,\n    );",
             "state.quota_store.put_error(key, &message);",
+            "state.quota_store.restore(key, persisted);",
         ];
         for source in caught {
             assert!(store_write(source).is_some(), "{source}");
@@ -451,12 +472,13 @@ mod tests {
         "copilot_get_usage",
         "copilot_get_usage_for_account",
         "queryProviderUsage",
+        "get_quota_view",
     ];
     /// 名字里带 quota / usage / balance、但不经刷新入口的命令，各有原因。
     const NOT_THROUGH_REFRESH: &[(&str, &str)] = &[
         (
             "agy_account_last_quota",
-            "只读仓库和账号表里存下的上一次结果，不取数",
+            "只读仓库里这个号上一次的结果（quota::last_known），不取数",
         ),
         ("quota_store_snapshot", "诊断：只读仓库的摘要和来源解析"),
         (
@@ -608,6 +630,164 @@ mod tests {
              (add it to QUOTA_FETCH_COMMANDS). One that does not fetch, or fetches something \
              that is not a card's quota, goes into NOT_THROUGH_REFRESH with its reason.",
             problems.join("\n  ")
+        );
+    }
+
+    /// Antigravity、WorkBuddy 的账号表里各落盘着每个号上一次查到的额度。那份只是备份：
+    /// 读它的只有 `fetch.rs` 的 `load_persisted`（给仓库装回数据），写它的只有各自取数成功
+    /// 的那一处。下面几张表按「文件 → 允许出现这种写法的函数」列出全部合法位置。
+    const PERSISTED_OWNERS: &[&str] = &["services/agy_account", "services/workbuddy_account"];
+    /// 读落盘额度的访问器；账号服务目录之外只有这一个函数可以调。
+    const PERSISTED_READ: &str = "persisted_quota(";
+    const PERSISTED_LOADER: (&str, &str) = ("services/quota/fetch.rs", "load_persisted");
+    /// 已经改名的旧访问器，不该再出现。
+    const PERSISTED_LEGACY_READS: &[&str] = &[".last_quota("];
+    /// 落盘的写入：(方法名, 唯一可以调它的文件, 那个文件里的函数)。
+    const PERSISTED_WRITES: &[(&str, &str, &str)] = &[
+        (
+            "record_quota(",
+            "commands/agy_account.rs",
+            "fetch_agy_quota",
+        ),
+        (
+            "save_quota(",
+            "services/workbuddy_account/quota.rs",
+            "account_quota",
+        ),
+    ];
+    /// 账号表里存额度的字段：(文件, 字段访问的写法, 可以碰它的两个方法)。
+    const PERSISTED_FIELDS: &[(&str, &str, [&str; 2])] = &[
+        (
+            "services/agy_account/mod.rs",
+            ".last_quota",
+            ["record_quota", "persisted_quota"],
+        ),
+        (
+            "services/workbuddy_account/mod.rs",
+            ".quota",
+            ["save_quota", "persisted_quota"],
+        ),
+    ];
+
+    /// 去掉几个函数的函数体之后的源码（函数签名留着）。
+    fn without_bodies(source: &str, functions: &[&str]) -> String {
+        let mut rest = source.to_string();
+        for name in functions {
+            if let Some(body) = function_body(&rest, name).map(str::to_string) {
+                rest = rest.replacen(&body, "", 1);
+            }
+        }
+        rest
+    }
+
+    /// `needle` 作为完整的字段 / 方法名出现了几次（后面紧跟标识符字符的不算：`.quota_gate`
+    /// 不是 `.quota`）。
+    fn mentions(source: &str, needle: &str) -> usize {
+        source
+            .match_indices(needle)
+            .filter(|(at, _)| {
+                // 以括号结尾的写法本身就是完整的调用
+                needle.ends_with('(')
+                    || !source[at + needle.len()..]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            })
+            .count()
+    }
+
+    #[test]
+    fn persisted_quota_scanners_tell_the_loader_from_a_direct_reader() {
+        let source = "async fn load_persisted(a: A) -> R {\n    m.persisted_quota(id).await\n}\n\
+            fn other() { let q = manager.persisted_quota(id); }\n";
+        assert_eq!(mentions(source, PERSISTED_READ), 2);
+        assert_eq!(
+            mentions(&without_bodies(source, &["load_persisted"]), PERSISTED_READ),
+            1,
+            "函数体之外的那次调用留着"
+        );
+        let fields = "self.quota_gate.lock(); account.quota = Some(s); a.quota.clone(); quota::x()";
+        assert_eq!(mentions(fields, ".quota"), 2);
+        assert_eq!(mentions("state.0.last_quota(&id).await", ".last_quota("), 1);
+    }
+
+    /// 账号表里落盘的「上一次额度」只经仓库到达读的一方：新加一个直接读账号表那份额度的
+    /// 命令、托盘代码或取数函数过不了这里。
+    #[test]
+    fn persisted_quota_is_loaded_only_into_the_store() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        files.sort();
+
+        let mut violations = Vec::new();
+        let mut loader_reads = 0;
+        for path in files {
+            if path.file_name().is_some_and(|n| n == "tests.rs") {
+                continue;
+            }
+            let relative = path
+                .strip_prefix(&src)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let source = std::fs::read_to_string(&path).expect("read source");
+            let production = production_part(&source);
+            let owned = PERSISTED_OWNERS
+                .iter()
+                .any(|owner| relative.starts_with(owner));
+
+            for legacy in PERSISTED_LEGACY_READS {
+                if mentions(&production, legacy) > 0 {
+                    violations.push(format!("src/{relative}: `{legacy}`"));
+                }
+            }
+            // 读：账号服务目录之外只有装回仓库的那个函数
+            if !owned {
+                let (loader_file, loader) = PERSISTED_LOADER;
+                let outside = if relative == loader_file {
+                    loader_reads += mentions(&production, PERSISTED_READ);
+                    without_bodies(&production, &[loader])
+                } else {
+                    production.clone()
+                };
+                if mentions(&outside, PERSISTED_READ) > 0 {
+                    violations.push(format!("src/{relative}: `{PERSISTED_READ}`"));
+                }
+            }
+            // 写：各自取数成功的那一处（定义所在的文件里只剩方法签名）
+            for (write, file, function) in PERSISTED_WRITES {
+                let outside = if relative == *file {
+                    without_bodies(&production, &[function])
+                } else {
+                    production.clone()
+                };
+                let definition = format!("fn {write}");
+                if mentions(&outside, write) > mentions(&outside, &definition) {
+                    violations.push(format!("src/{relative}: `{write}`"));
+                }
+            }
+            // 字段本身：只有写它和读它的那两个方法碰
+            for (file, field, accessors) in PERSISTED_FIELDS {
+                if relative == *file && mentions(&without_bodies(&production, accessors), field) > 0
+                {
+                    violations.push(format!("src/{relative}: `{field}`"));
+                }
+            }
+        }
+        assert!(
+            loader_reads >= 2,
+            "load_persisted should read both the Antigravity and the WorkBuddy account files"
+        );
+
+        assert!(
+            violations.is_empty(),
+            "persisted last-quota read or written outside its single loader / writer:\n  {}\n\
+             The account files only back the quota store up. Readers ask \
+             services::quota::last_known(app, key) (or quota::read / view_for_key); the store \
+             loads the persisted copy itself through fetch::load_persisted. Write it only where \
+             a live fetch succeeds.",
+            violations.join("\n  ")
         );
     }
 

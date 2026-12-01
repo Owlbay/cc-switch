@@ -1178,17 +1178,17 @@ const FORBIDDEN_ACCOUNT_RULES: &[&str] = &[
     "agy_direct::bound_account_id(",
     "is_codex_official_provider(",
 ];
-/// 认官方卡：托盘和命令层不能自己比 category。
+/// 认官方卡：托盘、命令层、额度模块都不能自己比 category。
 const FORBIDDEN_CATEGORY_RULES: &[&str] = &[
     "has_official_category()",
     "is_official_category(",
     "== Some(\"official\")",
     "fn is_official_account(",
 ];
-/// 两类写法都查的地方（相对 `src/`）：托盘和命令层。
+/// 托盘和命令层（相对 `src/`）。
 const DISPLAY_SCOPES: &[&str] = &["tray.rs", "tray_panel.rs", "commands/"];
-/// 只查账号 / Copilot 写法的地方：额度模块里「账号定不出时沿用脚本路径」要看卡的
-/// category，那是额度自己的规则，不是认官方卡。
+/// 额度模块：两类写法同样都查。「账号定不出时沿用脚本路径」要知道卡的 category 标没标
+/// 官方，问身份（`CardIdentity::declared_official`），不自己读卡。
 const QUOTA_SCOPE: &str = "services/quota/";
 /// 有意留下的读取：(文件, 写法, 原因)。
 const ALLOWED: &[(&str, &str, &str)] = &[
@@ -1212,14 +1212,9 @@ fn identity_rule_violation(relative: &str, line: &str) -> Option<&'static str> {
     if !in_display && !in_quota {
         return None;
     }
-    let category: &[&str] = if in_display {
-        FORBIDDEN_CATEGORY_RULES
-    } else {
-        &[]
-    };
     FORBIDDEN_ACCOUNT_RULES
         .iter()
-        .chain(category)
+        .chain(FORBIDDEN_CATEGORY_RULES)
         .find(|pattern| line.contains(*pattern))
         .filter(|pattern| {
             !ALLOWED
@@ -1260,23 +1255,36 @@ fn identity_rule_patterns_catch_a_private_identity_decision() {
             "{line}"
         );
     }
-    let caught_in_display = [
+    let category_rules = [
         "    provider.has_official_category()",
         "    if provider.category.as_deref() == Some(\"official\") {",
         "fn is_official_account(app: &AppType, provider: &Provider) -> bool {",
     ];
-    for line in caught_in_display {
-        assert!(identity_rule_violation("tray.rs", line).is_some(), "{line}");
-        assert!(
-            identity_rule_violation("commands/provider.rs", line).is_some(),
-            "{line}"
-        );
+    for line in category_rules {
+        for file in [
+            "tray.rs",
+            "commands/provider.rs",
+            "services/quota/source.rs",
+        ] {
+            assert!(
+                identity_rule_violation(file, line).is_some(),
+                "{file}: {line}"
+            );
+        }
         assert_eq!(
-            identity_rule_violation("services/quota/source.rs", line),
+            identity_rule_violation("services/provider/grok_direct.rs", line),
             None,
             "{line}"
         );
     }
+    // 额度模块问身份要这件事，不算自己读卡
+    assert_eq!(
+        identity_rule_violation(
+            "services/quota/source.rs",
+            "            && (!identity.declared_official()"
+        ),
+        None
+    );
     let allowed = [
         "    let identity = provider_identity::identify(app, provider, &accounts.quota);",
         "        official: provider_identity::is_official_account(app, provider),",

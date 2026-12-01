@@ -362,6 +362,32 @@ impl QuotaStore {
         self.put_error_at(key, error, now_millis())
     }
 
+    /// 把落盘的上一次结果装回仓库：只在这个键还没有快照时装，已有的（哪怕是失败占位）不动；
+    /// 返回装没装。装回来的不算这个进程里的一次成功查询（`last_success_at` 为空），带着
+    /// 「现在查不了」的类别，所以从不算新，下一次刷新照常去查。
+    ///
+    /// 和 [`Self::put`] 一样只有统一刷新入口（`super::refresh::last_known`）调。
+    pub(super) fn restore(&self, key: QuotaSourceKey, raw: QuotaRaw) -> bool {
+        let raw = raw.stamped();
+        let failure = classify(&raw);
+        let Ok(mut entries) = self.entries.write() else {
+            return false;
+        };
+        if entries.contains_key(&key) {
+            return false;
+        }
+        entries.insert(
+            key,
+            QuotaEntry {
+                raw,
+                last_success_at: None,
+                last_attempt_at: now_millis(),
+                failure,
+            },
+        );
+        true
+    }
+
     /// 测试里往仓库放一份结果（等同刷新入口取到它）。
     #[cfg(test)]
     pub fn seed(&self, key: QuotaSourceKey, raw: impl Into<QuotaRaw>) {

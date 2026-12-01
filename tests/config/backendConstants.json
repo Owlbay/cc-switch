@@ -532,6 +532,50 @@
       "copilot",
       "officialSubscription",
       "script"
+    ],
+    "viewStatuses": [
+      "lines",
+      "failed",
+      "hidden"
+    ],
+    "tierGroups": [
+      "fiveHour",
+      "weekly",
+      "fable",
+      "monthly",
+      "kimiMonthlyTotal",
+      "kimiMonthlyCode",
+      "credits",
+      "geminiPro",
+      "geminiFlash",
+      "geminiFlashLite",
+      "premium",
+      "agyGemini",
+      "agyThirdParty",
+      "agyArgon"
+    ],
+    "copilotItems": [
+      "premium",
+      "completions",
+      "chat"
+    ],
+    "lineSubjectKinds": [
+      "tier",
+      "copilot",
+      "plan",
+      "credits",
+      "creditExpiry",
+      "creditsBalance",
+      "extraUsage"
+    ],
+    "lineValueKinds": [
+      "percent",
+      "balance",
+      "used",
+      "unlimited",
+      "notIncluded",
+      "expired",
+      "expiring"
     ]
   }
 }

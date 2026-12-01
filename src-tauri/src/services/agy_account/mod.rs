@@ -19,7 +19,10 @@
 //!   认账号只解本地的 id_token / 邮箱；令牌由 agy 自己续期（Google 不轮换 refresh token，
 //!   副本里过期的 access token 切过去后 agy 会自己换新）。
 //! - 额度只问 agy 自己的 `/usage`，所以只查得到 agy 当前登着的号；查到的按账号记下
-//!   （`last_quota`），切走的号显示切走前最后一次查到的。
+//!   （`last_quota`），切走的号显示切走前最后一次查到的。账号表里这份只是落盘的备份：
+//!   查成功时写一次（[`AgyAccountManager::record_quota`]），额度仓库里没有这个号的数据时
+//!   由 `services::quota` 装回去一次（[`AgyAccountManager::persisted_quota`]），界面、托盘、
+//!   命令都从仓库读，不直接读这里。
 
 pub mod identity;
 pub mod keychain;
@@ -750,7 +753,7 @@ impl AgyAccountManager {
         Ok(id)
     }
 
-    /// 记下 agy 登着这个号时查到的额度。
+    /// 记下 agy 登着这个号时查到的额度（落盘，重启后还在）。只有取数成功的那一处调。
     pub async fn record_quota(&self, account_id: &str, quota: &SubscriptionQuota) {
         let mut store = self.store.lock().await;
         let Some(account) = store.accounts.get_mut(account_id) else {
@@ -762,8 +765,10 @@ impl AgyAccountManager {
         }
     }
 
-    /// 这个号最后一次查到的额度（可能是很久以前的，看 `queried_at`）。
-    pub async fn last_quota(&self, account_id: &str) -> Option<SubscriptionQuota> {
+    /// 账号表里存的这个号最后一次查到的额度（可能是很久以前的，看 `queried_at`）。
+    /// 只给额度仓库装回数据用（`services::quota` 的 `load_persisted`）：别处要这个号上一次
+    /// 的额度，问 `quota::last_known`，不直接读这里。
+    pub async fn persisted_quota(&self, account_id: &str) -> Option<SubscriptionQuota> {
         self.store
             .lock()
             .await

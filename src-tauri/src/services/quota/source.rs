@@ -309,8 +309,7 @@ pub fn resolve_identified(
     // 账号归属已定、但授权中心里一个账号都没有：沿用脚本路径（不编账号 id）
     let script_fallback_key = || {
         (enabled == Some(true)
-            && (!provider.has_official_category()
-                || template == Some(TEMPLATE_OFFICIAL_SUBSCRIPTION)))
+            && (!identity.declared_official() || template == Some(TEMPLATE_OFFICIAL_SUBSCRIPTION)))
         .then(|| QuotaSourceKey::provider(app.clone(), &provider.id))
     };
     // 绑了账号的官方卡默认查额度，直到用户明确关掉（含没存过开关的旧卡）

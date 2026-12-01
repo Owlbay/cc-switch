@@ -100,6 +100,8 @@ const QUOTA_FETCH_COMMANDS: Record<string, QuotaGate> = {
   queryProviderUsage: "backend",
   copilot_get_usage: "both",
   copilot_get_usage_for_account: "both",
+  // 任意一张卡的展示模型：卡上是不是官方接口只有后端知道，拦不拦由后端决定
+  get_quota_view: "backend",
 };
 
 /** 名字里带 quota / usage / balance，但不是「取某张卡、某个账号的额度」的命令，各有原因。 */
@@ -381,6 +383,7 @@ describe("quota refresh policy lives in quotaPolicy.ts and the backend", () => {
       workbuddyAccountQuota: "both",
       "authApi.workbuddyAccountQuota": "both",
       "usageApi.query": "backend",
+      "subscriptionApi.getQuotaView": "backend",
     });
     // 查的是发查询的地方：`lib/query/` 下的 hook，和别处自己用 react-query 发查询的文件。
     // 用户点「测试」时直接调一次命令（用量配置弹窗，带着 `manual`）不是自动查询，不在此列

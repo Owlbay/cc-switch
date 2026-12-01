@@ -27,8 +27,9 @@ use crate::provider::Provider;
 use crate::provider_identity::{self, CardAccount, CardKind};
 use crate::provider_kind::ProviderKind;
 use crate::services::quota::{
-    self, CopilotQuota, QuotaAccountService, QuotaFailureKind, QuotaRaw, QuotaRuntime, QuotaSource,
-    QuotaSourceKey, QuotaStore, QuotaTrigger, COPILOT_UNIT_PREMIUM,
+    self, CopilotItem, QuotaAccountService, QuotaFailureKind, QuotaLineSubject, QuotaLineValue,
+    QuotaPresentation, QuotaRuntime, QuotaShape, QuotaSource, QuotaSourceKey, QuotaStore,
+    QuotaTrigger, QuotaViewLine, QuotaViewStatus, TierGroup, WARN_BELOW_PERCENT,
 };
 use crate::store::AppState;
 
@@ -60,8 +61,6 @@ const MAX_PROBLEM_ROWS: usize = 2;
 const MAX_NAME_CHARS: usize = 32;
 /// 问题区里切换失败的原因最多几个字。
 const MAX_REASON_CHARS: usize = 60;
-/// 额度剩余不到这个百分比算「快用完」（和前端 `quotaRules.WARN_BELOW_PERCENT` 一致）。
-pub(crate) const WARN_BELOW_PERCENT: f64 = 20.0;
 
 /// 每个应用行的子菜单句柄，额度更新时就地改标题而不是整菜单重建（整建会关掉 macOS 上
 /// 正开着的菜单）。`create_tray_menu` 每次重建都整表覆盖写入。
@@ -722,70 +721,7 @@ fn truncate_chars(text: &str, max: usize) -> String {
 
 // ─── 额度文字（和供应商卡片同一套：按设置写剩余或已用，快用完 / 已用完才多说一句）────────────
 
-/// 托盘里合并的档：周限额的几个别名取最高利用率，Fable 单列；月窗口里 Codex 免费版的 30 天
-/// 窗口也算（#3651）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TierGroup {
-    FiveHour,
-    Weekly,
-    Fable,
-    Monthly,
-    KimiMonthlyTotal,
-    KimiMonthlyCode,
-    Credits,
-    GeminiPro,
-    GeminiFlash,
-    GeminiFlashLite,
-    Premium,
-    /// Antigravity：Gemini 一组（5 小时 + 每周）、Claude 和 GPT 共用一组、Pro 档另有 Argon 每周
-    AgyGemini,
-    AgyThirdParty,
-    AgyArgon,
-}
-
-const TIER_GROUPS: &[(TierGroup, &[&str])] = {
-    use crate::services::subscription as s;
-    &[
-        (TierGroup::FiveHour, &[s::TIER_FIVE_HOUR]),
-        (
-            TierGroup::Weekly,
-            &[
-                s::TIER_WEEKLY_LIMIT,
-                s::TIER_SEVEN_DAY,
-                s::TIER_SEVEN_DAY_OPUS,
-                s::TIER_SEVEN_DAY_SONNET,
-            ],
-        ),
-        (TierGroup::Fable, &[s::TIER_SEVEN_DAY_FABLE]),
-        (TierGroup::Monthly, &[s::TIER_MONTHLY, s::TIER_THIRTY_DAY]),
-        (TierGroup::KimiMonthlyTotal, &[s::TIER_KIMI_MONTHLY_TOTAL]),
-        (TierGroup::KimiMonthlyCode, &[s::TIER_KIMI_MONTHLY_CODE]),
-        (TierGroup::Credits, &[s::TIER_CREDITS]),
-        (TierGroup::GeminiPro, &[s::TIER_GEMINI_PRO]),
-        (TierGroup::GeminiFlash, &[s::TIER_GEMINI_FLASH]),
-        (TierGroup::GeminiFlashLite, &[s::TIER_GEMINI_FLASH_LITE]),
-        (TierGroup::Premium, &["premium"]),
-        (
-            TierGroup::AgyGemini,
-            &[
-                crate::services::subscription_agy::TIER_AGY_GEMINI_FIVE_HOUR,
-                crate::services::subscription_agy::TIER_AGY_GEMINI_WEEKLY,
-            ],
-        ),
-        (
-            TierGroup::AgyThirdParty,
-            &[
-                crate::services::subscription_agy::TIER_AGY_THIRD_PARTY_FIVE_HOUR,
-                crate::services::subscription_agy::TIER_AGY_THIRD_PARTY_WEEKLY,
-            ],
-        ),
-        (
-            TierGroup::AgyArgon,
-            &[crate::services::subscription_agy::TIER_AGY_GEMINI_ARGON_WEEKLY],
-        ),
-    ]
-};
-
+/// 档名在托盘上怎么写。
 fn tier_label(texts: &TrayTexts, group: TierGroup, tier_name: &str) -> &'static str {
     match group {
         TierGroup::FiveHour => texts.tier_five_hour,
@@ -809,10 +745,12 @@ fn tier_label(texts: &TrayTexts, group: TierGroup, tier_name: &str) -> &'static 
     }
 }
 
+/// 托盘上的一行额度：展示模型的一行（`quota::QuotaViewLine`）写成当前语言的文字。
 #[derive(Debug, Clone, PartialEq)]
 struct QuotaLine {
     text: String,
-    /// 剩余百分比；余额没有总额时是 `INFINITY`，套餐过期是负数。
+    /// 比较谁剩得少用的剩余量（`QuotaViewLine::left_rank`）：按比例的行是剩余百分比；余额
+    /// 没有总额时是 `INFINITY`，套餐过期是负数。
     left: f64,
     /// 档名（重置说明用；余额等没有档名）。
     label: Option<&'static str>,
@@ -836,19 +774,13 @@ enum QuotaView {
     Failed(QuotaFailure),
 }
 
-struct TierEntry<'a> {
-    name: &'a str,
-    utilization: f64,
-    resets_at: Option<String>,
-}
-
-fn tier_line(
+/// 按比例的一行：`left` 是取整后的剩余百分比。
+fn percent_line(
     texts: &TrayTexts,
     label: &'static str,
-    utilization: f64,
+    left: f64,
     resets_at: Option<String>,
 ) -> QuotaLine {
-    let left = (100.0 - utilization).round().max(0.0);
     let text = if left <= 0.0 {
         fill_label(texts.tier_used_up, label, &[])
     } else if texts.quota_used {
@@ -867,91 +799,15 @@ fn tier_line(
     }
 }
 
-/// 已知档位按组合并成额度行（每组取利用率最高的那档）。
-fn grouped_tier_lines(texts: &TrayTexts, entries: &[TierEntry<'_>]) -> Vec<QuotaLine> {
-    let mut lines = Vec::new();
-    for &(group, names) in TIER_GROUPS {
-        let worst = entries
-            .iter()
-            .filter(|entry| names.contains(&entry.name) && entry.utilization.is_finite())
-            .max_by(|a, b| {
-                a.utilization
-                    .partial_cmp(&b.utilization)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-        if let Some(entry) = worst {
-            lines.push(tier_line(
-                texts,
-                tier_label(texts, group, entry.name),
-                entry.utilization,
-                entry.resets_at.clone(),
-            ));
-        }
-    }
-    lines
-}
-
-fn is_known_tier(name: &str) -> bool {
-    TIER_GROUPS.iter().any(|(_, names)| names.contains(&name))
-}
-
-/// 没查到时托盘写什么：类别读仓库条目上记的那个（`QuotaEntry::failure`，由
-/// `quota::classify` 归好），这里不再看凭据状态或结果里的字段另归一遍。没登录 / 读不到
-/// 凭据 / 授权中心里没有这个号时不说话（和卡片一致）。
-fn failure_view(kind: Option<QuotaFailureKind>) -> Option<QuotaView> {
-    match kind {
-        Some(QuotaFailureKind::NoCredentials) => None,
-        Some(QuotaFailureKind::LoginExpired) => Some(QuotaView::Failed(QuotaFailure::LoginExpired)),
-        Some(QuotaFailureKind::TokenRefreshPending) => {
-            Some(QuotaView::Failed(QuotaFailure::TokenRefreshPending))
-        }
-        Some(
-            QuotaFailureKind::ConfigError
-            | QuotaFailureKind::Transient
-            | QuotaFailureKind::Unavailable,
-        )
-        | None => Some(QuotaView::Failed(QuotaFailure::Other)),
-    }
-}
-
-/// 查到的订阅额度要画的行。
-fn subscription_lines(
+/// 一档额度写成一行（`utilization` 是已用百分比）。
+#[cfg(test)]
+fn tier_line(
     texts: &TrayTexts,
-    quota: &crate::services::subscription::SubscriptionQuota,
-) -> Option<QuotaView> {
-    let entries: Vec<TierEntry<'_>> = quota
-        .tiers
-        .iter()
-        .map(|tier| TierEntry {
-            name: tier.name.as_str(),
-            utilization: tier.utilization,
-            resets_at: tier.resets_at.clone(),
-        })
-        .collect();
-    let lines = grouped_tier_lines(texts, &entries);
-    (!lines.is_empty()).then_some(QuotaView::Lines(lines))
-}
-
-fn tier_pct(data: &crate::provider::UsageData) -> Option<f64> {
-    match (data.used, data.total) {
-        (Some(used), Some(total)) if total > 0.0 => Some(used / total * 100.0),
-        _ => None,
-    }
-}
-
-/// 脚本结果里 `extra` 带的重置时间：Token Plan 是 JSON 的 `resetsAt`，官方订阅是原样的时间串。
-fn resets_at_from_extra(extra: Option<&str>) -> Option<String> {
-    let extra = extra?.trim();
-    if extra.starts_with('{') {
-        return serde_json::from_str::<serde_json::Value>(extra)
-            .ok()?
-            .get("resetsAt")?
-            .as_str()
-            .map(str::to_string);
-    }
-    chrono::DateTime::parse_from_rfc3339(extra)
-        .ok()
-        .map(|_| extra.to_string())
+    label: &'static str,
+    utilization: f64,
+    resets_at: Option<String>,
+) -> QuotaLine {
+    percent_line(texts, label, quota::left_percent(utilization), resets_at)
 }
 
 fn amount(value: f64, unit: Option<&str>) -> String {
@@ -964,99 +820,84 @@ fn amount(value: f64, unit: Option<&str>) -> String {
     }
 }
 
-/// 不认识档名的一条脚本结果（余额、Copilot 用量模板、自定义脚本），照卡片 `UsageFooter.planLine`。
-fn plan_line(texts: &TrayTexts, data: &crate::provider::UsageData) -> Option<QuotaLine> {
-    if data.is_valid == Some(false) {
-        return Some(QuotaLine {
-            text: texts.plan_expired.to_string(),
-            left: -1.0,
-            label: None,
-            resets_at: None,
-            emphasis: None,
-        });
-    }
-    let unit = data.unit.as_deref();
-    let total = data.total.filter(|total| *total != -1.0);
-    if unit == Some(COPILOT_UNIT_PREMIUM) {
-        // Free 计划不含 Credits（总额 0）：不显示，别落到下面的余额分支写成「余额 0」
-        let (Some(remaining), Some(total)) = (data.remaining, total) else {
-            return None;
-        };
-        if total <= 0.0 {
-            return None;
-        }
-        let utilization = (total - remaining) / total * 100.0;
-        return Some(tier_line(texts, texts.tier_premium, utilization, None));
-    }
-    if let Some(remaining) = data.remaining {
-        // 余额不提示「快用完」，只有用完才算（和卡片 `quotaRules.balanceLine` 一致）；
-        // 用完也照写金额（欠费就是负数，#8812），整行变色、金额不另上绿色
-        let left = if remaining <= 0.0 { 0.0 } else { f64::INFINITY };
-        let value = amount(remaining, unit);
-        let text = fill(texts.balance, &[("value", &value)]);
-        let emphasis = (remaining > 0.0).then_some(value);
-        return Some(QuotaLine {
-            text,
-            left,
-            label: None,
-            resets_at: None,
-            emphasis,
-        });
-    }
-    data.used.map(|used| QuotaLine {
-        text: fill(texts.used_amount, &[("value", &amount(used, unit))]),
-        left: f64::INFINITY,
+/// 展示模型的一行在托盘上怎么写；托盘不画的行（同组里不是用得最多的那档、Copilot 的补全
+/// 和聊天、积分、Credits 余额、额外用量）为 `None`。
+fn localized_line(texts: &TrayTexts, line: &QuotaViewLine) -> Option<QuotaLine> {
+    let left = line.left_rank();
+    let plain = |text: String, emphasis: Option<String>| QuotaLine {
+        text,
+        left,
         label: None,
         resets_at: None,
-        emphasis: None,
-    })
-}
-
-/// Copilot 账号的原始用量在托盘上只画 Credits 一行（和卡片第一行同一个百分比）；
-/// 当前计划不含 Credits 时不显示。
-fn copilot_lines(texts: &TrayTexts, quota: &CopilotQuota) -> Option<QuotaView> {
-    let utilization = quota.premium_utilization()?;
-    Some(QuotaView::Lines(vec![tier_line(
-        texts,
-        texts.tier_premium,
-        utilization,
-        None,
-    )]))
-}
-
-/// 查到的脚本结果要画的行。
-fn script_lines(texts: &TrayTexts, result: &crate::provider::UsageResult) -> Option<QuotaView> {
-    let data = result.data.as_ref()?;
-    // commands::provider 的 token_plan / official_subscription 分支把每档扁平化成一条
-    // UsageData（plan_name 是档名），按档名恢复成档位；其余（余额、Copilot、自定义脚本）一条一行。
-    let entries: Vec<TierEntry<'_>> = data
-        .iter()
-        .filter_map(|d| {
-            let name = d.plan_name.as_deref()?;
-            if !is_known_tier(name) {
-                return None;
-            }
-            Some(TierEntry {
-                name,
-                utilization: tier_pct(d)?,
-                resets_at: resets_at_from_extra(d.extra.as_deref()),
+        emphasis,
+    };
+    match (&line.subject, &line.value) {
+        (QuotaLineSubject::Tier { group, tier }, QuotaLineValue::Percent { .. }) => {
+            line.group_worst.then(|| {
+                percent_line(
+                    texts,
+                    tier_label(texts, *group, tier),
+                    left,
+                    line.resets_at.clone(),
+                )
             })
-        })
-        .collect();
-    let mut lines = grouped_tier_lines(texts, &entries);
-    lines.extend(
-        data.iter()
-            .filter(|d| !d.plan_name.as_deref().is_some_and(is_known_tier))
-            .filter_map(|d| plan_line(texts, d)),
-    );
-    (!lines.is_empty()).then_some(QuotaView::Lines(lines))
+        }
+        // Copilot 在托盘上只画 Credits 一行（和卡片第一行同一个百分比），不写重置日期
+        (
+            QuotaLineSubject::Copilot {
+                item: CopilotItem::Premium,
+            },
+            QuotaLineValue::Percent { .. },
+        ) => Some(percent_line(texts, texts.tier_premium, left, None)),
+        (QuotaLineSubject::Plan { .. }, QuotaLineValue::Expired) => {
+            Some(plain(texts.plan_expired.to_string(), None))
+        }
+        (QuotaLineSubject::Plan { .. }, QuotaLineValue::Balance { remaining, unit }) => {
+            // 用完也照写金额（欠费就是负数，#8812），整行变色、金额不另上绿色
+            let value = amount(*remaining, unit.as_deref());
+            let text = fill(texts.balance, &[("value", &value)]);
+            Some(plain(text, (*remaining > 0.0).then_some(value)))
+        }
+        (QuotaLineSubject::Plan { .. }, QuotaLineValue::Used { used, unit, .. }) => {
+            let value = amount(*used, unit.as_deref());
+            Some(plain(fill(texts.used_amount, &[("value", &value)]), None))
+        }
+        _ => None,
+    }
 }
 
-fn worst_left(lines: &[QuotaLine]) -> f64 {
-    lines
-        .iter()
-        .map(|line| line.left)
-        .fold(f64::INFINITY, f64::min)
+/// 展示模型在托盘上怎么写：没查到按类别写原因，没登录 / 读不到凭据 / 授权中心里没有这个号
+/// 时不说话（和卡片一致）；查到了逐行写成文字，一行都不画时不显示。
+fn localized_view(texts: &TrayTexts, presentation: &QuotaPresentation) -> Option<QuotaView> {
+    let failure = presentation.failure.as_ref().map(|failure| failure.kind);
+    let failed = presentation.status == QuotaViewStatus::Failed;
+    // 瞬时失败、上一次成功的结果已经不可信（或从没成功过）：和卡片一样按失败显示
+    if failed && failure == Some(QuotaFailureKind::Transient) {
+        return Some(QuotaView::Failed(QuotaFailure::Other));
+    }
+    // 这两种形状的应用不在托盘里
+    if matches!(
+        presentation.shape,
+        QuotaShape::Codebuddy | QuotaShape::Workbuddy
+    ) {
+        return None;
+    }
+    match presentation.status {
+        QuotaViewStatus::Hidden => None,
+        QuotaViewStatus::Failed => Some(QuotaView::Failed(match failure {
+            Some(QuotaFailureKind::LoginExpired) => QuotaFailure::LoginExpired,
+            Some(QuotaFailureKind::TokenRefreshPending) => QuotaFailure::TokenRefreshPending,
+            _ => QuotaFailure::Other,
+        })),
+        QuotaViewStatus::Lines => {
+            let lines: Vec<QuotaLine> = presentation
+                .lines
+                .iter()
+                .filter_map(|line| localized_line(texts, line))
+                .collect();
+            (!lines.is_empty()).then_some(QuotaView::Lines(lines))
+        }
+    }
 }
 
 /// 应用行标题里的额度：`(文字, 快用完)`。每档都写（#8011：只留剩余最少的两档时，
@@ -1070,9 +911,9 @@ fn quota_title(view: &QuotaView) -> Option<(String, bool)> {
         .map(|line| line.text.as_str())
         .collect::<Vec<_>>()
         .join(" · ");
-    let worst = worst_left(lines);
+    let worst = quota::worst_left(lines.iter().map(|line| line.left));
     // 用完时额度本身写「已用完」，不再加「快用完」。
-    Some((text, worst > 0.0 && worst < WARN_BELOW_PERCENT))
+    Some((text, quota::is_almost_out(worst)))
 }
 
 /// 子菜单里的额度说明行：没查到写原因；快用完 / 已用完且知道重置时间时写什么时候重置。
@@ -1171,23 +1012,8 @@ fn cached_usage_view(
 ) -> Option<QuotaView> {
     // 只按这个来源自己的键读，没有就不显示：绑号卡不拿别的号、客户端登录或供应商脚本
     // 留下的快照顶替；卡片查到的和托盘悬停查到的写在同一个键下，两边不会各说各的。
-    quota_store
-        .with_entry(key?, |entry| {
-            // 瞬时失败、上一次成功的结果已经不可信（或从没成功过）：和卡片一样按失败显示
-            let Some(raw) = entry.shown() else {
-                return Some(QuotaView::Failed(QuotaFailure::Other));
-            };
-            match raw {
-                // 这两种形状的应用不在托盘里
-                QuotaRaw::Codebuddy(_) | QuotaRaw::Workbuddy(_) => None,
-                _ if !raw.success() => failure_view(entry.failure()),
-                QuotaRaw::Subscription(quota) => subscription_lines(texts, quota),
-                // coding_plan / balance / 自定义脚本
-                QuotaRaw::Script(result) => script_lines(texts, result),
-                QuotaRaw::Copilot(quota) => copilot_lines(texts, quota),
-            }
-        })
-        .flatten()
+    // 原始结果怎么读成额度行由展示模型（`quota::view_for_key`）定，这里只写成文字。
+    localized_view(texts, &quota::view_for_key(quota_store, key?)?)
 }
 
 // ─── 「需要路由」判定（镜像前端 `providerNeedsRouting`）──────────────────────────────
@@ -2466,12 +2292,7 @@ fn cached_reset_credits(quota_store: &QuotaStore, key: Option<&QuotaSourceKey>) 
             } | QuotaSourceKey::ClientLogin { .. }
         )
     })?;
-    quota_store
-        .with_entry(key, |entry| {
-            let credits = entry.shown()?.as_subscription()?.reset_credits.as_ref()?;
-            Some(credits.expires_at.len())
-        })
-        .flatten()
+    quota::view_for_key(quota_store, key)?.reset_credits
 }
 
 /// 菜单 id 里带的供应商 id：`prov:<应用>:<id>`、`nav:needs:<应用>:<id>`、`info:<应用>:blocked:<id>`。

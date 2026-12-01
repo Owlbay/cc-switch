@@ -17,7 +17,7 @@ use tauri::{Emitter, Manager};
 
 use super::failure::{classify, QuotaFailureKind, QuotaFetchError};
 use super::fetch::{
-    drop_agy_quota_of_previous_login, fetch, missing_state, normalized,
+    drop_agy_quota_of_previous_login, fetch, load_persisted, missing_state, normalized,
     note_agy_client_login_owner, restamp_reused_workbuddy, serial_gate, AgyLogin, Fetched,
 };
 use super::key::{QuotaAccountService, QuotaSourceKey};
@@ -220,6 +220,41 @@ pub(super) fn is_agy(key: &QuotaSourceKey) -> bool {
 /// 只读现有快照，不取数。
 pub fn read(store: &QuotaStore, key: &QuotaSourceKey) -> Option<QuotaEntry> {
     store.get(key)
+}
+
+/// 这个来源最后一次查到的额度数据，不取数（不读钥匙串、不起客户端、不发请求）。
+///
+/// 读的是仓库。只有两种账号的额度另外落盘（Antigravity、WorkBuddy：只有当前登着的号能
+/// 实时查，切走的号要一直显示切走前查到的）：仓库里没有这个键的数据时——重启后、或者
+/// 条目里只是一次失败的占位——取账号表里存的那份；这个键在仓库里还没有条目的话顺手装
+/// 回去，之后托盘、展示模型、诊断读到的都是它。别处不直接读账号表里的那份
+/// （`tests::persisted_quota_is_loaded_only_into_the_store` 守着）。
+pub async fn last_known(app: &tauri::AppHandle, key: &QuotaSourceKey) -> Option<QuotaRaw> {
+    let state = app.try_state::<AppState>()?;
+    last_known_with(&state.quota_store, key, || load_persisted(app, key)).await
+}
+
+/// [`last_known`] 的核心（不碰应用句柄，方便测试）：`load` 读落盘的那份。
+pub(crate) async fn last_known_with<F, Fut>(
+    store: &QuotaStore,
+    key: &QuotaSourceKey,
+    load: F,
+) -> Option<QuotaRaw>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Option<QuotaRaw>>,
+{
+    let held = store
+        .with_entry(key, |entry| {
+            entry.raw().success().then(|| entry.raw().clone())
+        })
+        .flatten();
+    if held.is_some() {
+        return held;
+    }
+    let persisted = load().await?;
+    store.restore(key.clone(), persisted.clone());
+    Some(persisted)
 }
 
 /// 「只手动查询额度」拦不拦这次刷新：只拦自动触发的官方账号接口查询；第三方余额 / 套餐 /
@@ -1522,6 +1557,66 @@ mod tests {
         store.put(key.clone(), good("cached"));
         let entry = read(&store, &key).unwrap();
         assert_eq!(plan_of(entry.raw()), Some("cached"));
+    }
+
+    /// 落盘的上一次结果只经这里回到仓库：仓库里有这个键的数据就用它（不读盘）；没有条目
+    /// 时读盘并装回去，装回来的带着「现在查不了」，从不算新，下一次刷新照常去查；条目里
+    /// 只是失败占位时给落盘的那份，占位留着（「刚查过、没查到」的记录不丢）。
+    #[tokio::test]
+    async fn last_known_reads_the_store_and_restores_the_persisted_copy_once() {
+        let key = QuotaSourceKey::account(QuotaAccountService::Agy, "alice");
+        let loads = AtomicUsize::new(0);
+        let load = |persisted: Option<SubscriptionQuota>| {
+            let loads = &loads;
+            move || async move {
+                loads.fetch_add(1, Ordering::SeqCst);
+                persisted.map(|quota| QuotaRaw::from(quota.unavailable()))
+            }
+        };
+        let plan = |raw: Option<QuotaRaw>| {
+            raw.as_ref()
+                .and_then(|raw| plan_of(raw).map(str::to_string))
+        };
+
+        // 没有条目、盘上也没有
+        let store = QuotaStore::new();
+        assert!(last_known_with(&store, &key, load(None)).await.is_none());
+        assert!(!store.contains(&key));
+
+        // 没有条目、盘上有：装回仓库
+        let restored = last_known_with(&store, &key, load(Some(good("saved")))).await;
+        assert_eq!(plan(restored).as_deref(), Some("saved"));
+        let entry = read(&store, &key).expect("restored into the store");
+        assert_eq!(plan_of(entry.raw()), Some("saved"));
+        assert_eq!(entry.failure(), Some(QuotaFailureKind::Unavailable));
+        assert_eq!(entry.last_success_at(), None, "不算这个进程里的一次成功");
+        assert!(entry.shown().is_some(), "照常展示");
+        assert!(
+            !is_fresh(&entry, MINUTE, true, entry.last_attempt_at()),
+            "装回来的从不算新：下一次刷新照常去查"
+        );
+
+        // 仓库里已经有数据：不再读盘
+        let before = loads.load(Ordering::SeqCst);
+        let held = last_known_with(&store, &key, load(Some(good("newer on disk")))).await;
+        assert_eq!(plan(held).as_deref(), Some("saved"));
+        assert_eq!(loads.load(Ordering::SeqCst), before);
+
+        // 实时查到的覆盖装回来的；之后读到的是实时那份
+        store.put(key.clone(), good("live"));
+        let live = last_known_with(&store, &key, load(Some(good("saved")))).await;
+        assert_eq!(plan(live).as_deref(), Some("live"));
+
+        // 条目里只是失败占位：给盘上的那份，占位不动
+        let store = QuotaStore::new();
+        store.put_error(key.clone(), &QuotaFetchError::config("agy not installed"));
+        let attempted = read(&store, &key).unwrap().last_attempt_at();
+        let fallback = last_known_with(&store, &key, load(Some(good("saved")))).await;
+        assert_eq!(plan(fallback).as_deref(), Some("saved"));
+        let entry = read(&store, &key).unwrap();
+        assert_eq!(entry.failure(), Some(QuotaFailureKind::ConfigError));
+        assert!(!entry.raw().success());
+        assert_eq!(entry.last_attempt_at(), attempted);
     }
 
     #[test]

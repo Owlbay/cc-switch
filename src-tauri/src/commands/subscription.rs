@@ -3,8 +3,8 @@ use tauri::State;
 
 use crate::app_config::AppType;
 use crate::services::quota::{
-    self, QuotaEntrySummary, QuotaRequest, QuotaRuntime, QuotaSourceKey, QuotaSourceSummary,
-    QuotaTrigger,
+    self, QuotaEntrySummary, QuotaPresentation, QuotaRequest, QuotaRuntime, QuotaSourceKey,
+    QuotaSourceSummary, QuotaTrigger,
 };
 use crate::services::subscription::SubscriptionQuota;
 use crate::settings::VisibleApps;
@@ -39,6 +39,62 @@ pub async fn get_subscription_quota(
         .raw
         .into_subscription()
         .unwrap_or_else(|| SubscriptionQuota::not_found(&tool)))
+}
+
+/// 一张卡的额度展示模型，连同它解析到的来源。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaCardView {
+    /// 这张卡的额度来源（键、展示种类、查的是不是官方接口）
+    pub source: QuotaSourceSummary,
+    /// 现在画成什么；仓库里还没有这张卡的快照（没查过、定不出账号）时为 `null`
+    pub view: Option<QuotaPresentation>,
+}
+
+/// 一张供应商卡的额度展示模型（与语言无关，见 `quota::QuotaPresentation`）：每一行是什么、
+/// 数值、重置时间、是不是快用完，加上套餐名、失败类别、查询时间。托盘之外的展示面（小组件、
+/// 状态栏、命令行…）用它画额度，不用认原始结果的形状。
+///
+/// 先经统一刷新入口替这张卡刷新一次，和别的额度命令守同样的规矩：`trigger` 为 `auto`、开了
+/// 「只手动查询额度」时不查官方账号接口；快照还在复用窗口内不重查；`manual` 是用户点的刷新。
+/// `read_only` 为真时不刷新，只读仓库里现有的快照（诊断信息用它，不因此多发请求）。
+///
+/// - `Ok(None)`：这张卡不查额度。
+/// - `Ok(Some(..))`：查到了，或带着失败类别的失败（确定性失败照常写仓库，`view.status`
+///   为 `failed` / `hidden`）。
+/// - `Err`：供应商不存在，或这次取数以瞬时的传输层失败告终（仓库里上一次的结果不动；再用
+///   `read_only` 读一次就是它）。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn get_quota_view(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    app_type: String,
+    provider_id: String,
+    trigger: QuotaTrigger,
+    read_only: Option<bool>,
+) -> Result<Option<QuotaCardView>, String> {
+    let app_type = AppType::from_str(&app_type)?;
+    let provider = state
+        .db
+        .get_provider_by_id(&provider_id, &app_type)
+        .map_err(|e| format!("Failed to get provider: {e}"))?
+        .ok_or_else(|| format!("Provider {provider_id} not found"))?;
+    let runtime = tauri::async_runtime::spawn_blocking(QuotaRuntime::load)
+        .await
+        .map_err(|e| format!("读取额度来源状态任务失败: {e}"))?;
+    let Some(source) = quota::resolve(&app_type, &provider, &runtime) else {
+        return Ok(None);
+    };
+    if !read_only.unwrap_or(false) {
+        if let Some(request) = source.request() {
+            let request = request.for_card(app_type.clone(), &provider_id);
+            quota::refresh_interactive(&app, request, trigger).await?;
+        }
+    }
+    Ok(Some(QuotaCardView {
+        view: quota::view_for_card(&app_type, &provider, &runtime, &state.quota_store),
+        source: source.summary(&app_type, &provider_id),
+    }))
 }
 
 /// 额度诊断信息：「只手动查询额度」开没开、仓库里的快照、各卡解析到的来源。

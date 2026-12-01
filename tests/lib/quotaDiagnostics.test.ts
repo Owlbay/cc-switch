@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type {
+  QuotaCardView,
   QuotaEntrySummary,
+  QuotaPresentation,
   QuotaSourceSummary,
 } from "@/lib/api/subscription";
 import { formatQuotaDiagnostics, maskQuotaId } from "@/lib/quotaDiagnostics";
@@ -139,6 +141,105 @@ describe("quota diagnostics", () => {
     expect(text).not.toContain("example");
     expect(text).not.toContain("relay-provider-0001");
     expect(text).not.toContain("codex-official-card");
+  });
+
+  it("appends each card's presentation model without values, plan names or error text", () => {
+    const source: QuotaSourceSummary = {
+      app: "claude",
+      providerId: "relay-provider-0001",
+      key: { kind: "clientLogin", app: "claude" },
+      displayKind: "clientLogin",
+      officialApi: true,
+    };
+    const percent = (leftPercent: number) =>
+      ({
+        kind: "percent",
+        usedPercent: 100 - leftPercent,
+        leftPercent,
+        used: null,
+        remaining: null,
+        total: null,
+        unit: null,
+      }) as const;
+    const view: QuotaPresentation = {
+      status: "lines",
+      shape: "subscription",
+      lines: [
+        {
+          subject: { kind: "tier", group: "fiveHour", tier: "five_hour" },
+          value: percent(88),
+          resetsAt: null,
+          almostOut: false,
+          usedUp: false,
+          groupWorst: true,
+        },
+        {
+          subject: { kind: "tier", group: "weekly", tier: "seven_day_opus" },
+          value: percent(80),
+          resetsAt: null,
+          almostOut: false,
+          usedUp: false,
+          groupWorst: false,
+        },
+        {
+          subject: { kind: "tier", group: "weekly", tier: "seven_day" },
+          value: percent(5),
+          resetsAt: "2026-12-03T00:00:00Z",
+          almostOut: true,
+          usedUp: false,
+          groupWorst: true,
+        },
+        {
+          subject: { kind: "plan", planName: "Secret Plan" },
+          value: { kind: "balance", remaining: -3.21, unit: "CNY" },
+          resetsAt: null,
+          almostOut: false,
+          usedUp: true,
+          groupWorst: true,
+        },
+      ],
+      failure: { kind: "transient", message: "token sk-leaky timed out" },
+      planName: "Max 20x",
+      resetCredits: null,
+      queriedAt: Date.UTC(2026, 10, 30, 7),
+      lastSuccessAt: Date.UTC(2026, 10, 30, 7),
+      lastAttemptAt: Date.UTC(2026, 10, 30, 8),
+      stale: true,
+    };
+    const failed: QuotaPresentation = {
+      ...view,
+      status: "failed",
+      lines: [],
+      failure: { kind: "loginExpired", message: null },
+      queriedAt: null,
+      stale: false,
+    };
+    const views: (QuotaCardView | null)[] = [
+      { source, view },
+      { source, view: failed },
+      { source, view: null },
+      null,
+    ];
+    const text = formatQuotaDiagnostics(
+      {
+        manualOnly: false,
+        entries: [],
+        sources: views.map(() => source),
+        views,
+      },
+      0,
+    );
+    const card =
+      "card app=claude id=rela…0001 | display=clientLogin | official=yes | key=clientLogin app=claude";
+    expect(text.split("\n").slice(3)).toEqual([
+      `${card} | view=failed | lines=- | stale=no | failure=loginExpired | queriedAt=-`,
+      `${card} | view=lines | lines=tier:five_hour/percent,tier:seven_day_opus/percent[notWorst],tier:seven_day/percent[almostOut],plan/balance[usedUp] | stale=yes | failure=transient | queriedAt=2026-11-30T07:00:00.000Z`,
+      `${card} | view=none`,
+      `${card} | view=unreadable`,
+    ]);
+    for (const hidden of ["Secret", "Max 20x", "sk-leaky", "3.21", "88"]) {
+      expect(text, hidden).not.toContain(hidden);
+    }
   });
 
   it("still says so when the store is empty", () => {

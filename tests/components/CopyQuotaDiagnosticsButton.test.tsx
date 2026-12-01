@@ -59,12 +59,55 @@ describe("CopyQuotaDiagnosticsButton", () => {
         }),
       ),
     );
+    // 每张卡的展示模型只读后端仓库：带着 readOnly，复制诊断信息不触发额度查询
+    const viewRequests: unknown[] = [];
+    server.use(
+      http.post("http://tauri.local/get_quota_view", async ({ request }) => {
+        viewRequests.push(await request.json());
+        return HttpResponse.json({
+          source: {
+            app: "claude",
+            providerId: "claude-official-card",
+            key: null,
+            displayKind: "claudeAccount",
+            officialApi: true,
+          },
+          view: {
+            status: "failed",
+            shape: "subscription",
+            lines: [],
+            failure: {
+              kind: "loginExpired",
+              message: "expired for work-account",
+            },
+            planName: null,
+            resetCredits: null,
+            queriedAt: null,
+            lastSuccessAt: null,
+            lastAttemptAt: 1,
+            stale: false,
+          },
+        });
+      }),
+    );
     render(<CopyQuotaDiagnosticsButton />);
 
     await userEvent.click(screen.getByRole("button"));
 
     await waitFor(() => expect(mocks.copyText).toHaveBeenCalledTimes(1));
+    expect(viewRequests).toEqual([
+      {
+        appType: "claude",
+        providerId: "claude-official-card",
+        trigger: "auto",
+        readOnly: true,
+      },
+    ]);
     const copied = mocks.copyText.mock.calls[0][0] as string;
+    expect(copied).toContain(
+      "view=failed | lines=- | stale=no | failure=loginExpired | queriedAt=-",
+    );
+    expect(copied).not.toContain("work-account");
     expect(copied).toContain("account service=claude id=work…2345");
     expect(copied).toContain("failure=loginExpired");
     expect(copied).toContain("manual-only: on");

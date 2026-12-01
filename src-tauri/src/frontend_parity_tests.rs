@@ -173,7 +173,10 @@ const APP_ORDER_SAMPLES: &[&[&str]] = &[
 /// `_` 分支：新增变体时这里编译不过，把它加进列表、重新生成夹具，前端的测试就会要求补上。
 mod quota_enums {
     use crate::provider_identity::{AccountBinding, AccountUnresolved, CardKind, UsageTemplates};
-    use crate::services::quota::{QuotaAccountService, QuotaDisplay, QuotaFailureKind, QuotaShape};
+    use crate::services::quota::{
+        CopilotItem, QuotaAccountService, QuotaDisplay, QuotaFailureKind, QuotaLineSubject,
+        QuotaLineValue, QuotaShape, QuotaViewStatus, TierGroup,
+    };
     use serde_json::{json, Value};
 
     fn account_services() -> Vec<QuotaAccountService> {
@@ -326,6 +329,128 @@ mod quota_enums {
         all
     }
 
+    fn view_statuses() -> Vec<QuotaViewStatus> {
+        use QuotaViewStatus::*;
+        let all = vec![Lines, Failed, Hidden];
+        for status in &all {
+            match status {
+                Lines | Failed | Hidden => {}
+            }
+        }
+        all
+    }
+
+    fn tier_groups() -> Vec<TierGroup> {
+        use TierGroup::*;
+        let all = vec![
+            FiveHour,
+            Weekly,
+            Fable,
+            Monthly,
+            KimiMonthlyTotal,
+            KimiMonthlyCode,
+            Credits,
+            GeminiPro,
+            GeminiFlash,
+            GeminiFlashLite,
+            Premium,
+            AgyGemini,
+            AgyThirdParty,
+            AgyArgon,
+        ];
+        for group in &all {
+            match group {
+                FiveHour | Weekly | Fable | Monthly | KimiMonthlyTotal | KimiMonthlyCode
+                | Credits | GeminiPro | GeminiFlash | GeminiFlashLite | Premium | AgyGemini
+                | AgyThirdParty | AgyArgon => {}
+            }
+        }
+        all
+    }
+
+    fn copilot_items() -> Vec<CopilotItem> {
+        use CopilotItem::*;
+        let all = vec![Premium, Completions, Chat];
+        for item in &all {
+            match item {
+                Premium | Completions | Chat => {}
+            }
+        }
+        all
+    }
+
+    fn line_subjects() -> Vec<QuotaLineSubject> {
+        use QuotaLineSubject::*;
+        let all = vec![
+            Tier {
+                group: TierGroup::FiveHour,
+                tier: "a".to_string(),
+            },
+            Copilot {
+                item: CopilotItem::Premium,
+            },
+            Plan { plan_name: None },
+            Credits,
+            CreditExpiry,
+            CreditsBalance,
+            ExtraUsage,
+        ];
+        for subject in &all {
+            match subject {
+                Tier { .. }
+                | Copilot { .. }
+                | Plan { .. }
+                | Credits
+                | CreditExpiry
+                | CreditsBalance
+                | ExtraUsage => {}
+            }
+        }
+        all
+    }
+
+    fn line_values() -> Vec<QuotaLineValue> {
+        use QuotaLineValue::*;
+        let all = vec![
+            Percent {
+                used_percent: 0.0,
+                left_percent: 100.0,
+                used: None,
+                remaining: None,
+                total: None,
+                unit: None,
+            },
+            Balance {
+                remaining: 0.0,
+                unit: None,
+            },
+            Used {
+                used: 0.0,
+                limit: None,
+                unit: None,
+            },
+            Unlimited { used: None },
+            NotIncluded,
+            Expired,
+            Expiring {
+                amount: 0.0,
+                expires_at: None,
+            },
+        ];
+        for value in &all {
+            match value {
+                Percent { .. }
+                | Balance { .. }
+                | Used { .. }
+                | Unlimited { .. }
+                | NotIncluded
+                | Expired
+                | Expiring { .. } => {}
+            }
+        }
+        all
+    }
+
     /// 各枚举序列化给前端的全部取值。
     pub(super) fn fixture() -> Value {
         let display_kinds: Vec<Value> = displays()
@@ -336,6 +461,21 @@ mod quota_enums {
             .iter()
             .map(|reason| serde_json::to_value(reason).unwrap()["reason"].clone())
             .collect();
+        let kinds = |values: Vec<Value>| -> Vec<Value> {
+            values.iter().map(|value| value["kind"].clone()).collect()
+        };
+        let line_subject_kinds = kinds(
+            line_subjects()
+                .iter()
+                .map(|subject| serde_json::to_value(subject).unwrap())
+                .collect(),
+        );
+        let line_value_kinds = kinds(
+            line_values()
+                .iter()
+                .map(|value| serde_json::to_value(value).unwrap())
+                .collect(),
+        );
         json!({
             "displayKinds": display_kinds,
             "accountServices": account_services(),
@@ -345,6 +485,11 @@ mod quota_enums {
             "accountBindings": account_bindings(),
             "accountUnresolvedReasons": unresolved_reasons,
             "usageTemplates": usage_templates(),
+            "viewStatuses": view_statuses(),
+            "tierGroups": tier_groups(),
+            "copilotItems": copilot_items(),
+            "lineSubjectKinds": line_subject_kinds,
+            "lineValueKinds": line_value_kinds,
         })
     }
 }
@@ -429,7 +574,7 @@ fn backend_constants_match_shared_fixture() {
             crate::services::subscription::TIER_KIMI_MONTHLY_TOTAL,
             crate::services::subscription::TIER_KIMI_MONTHLY_CODE,
         ],
-        "quotaWarnBelowPercent": crate::tray::WARN_BELOW_PERCENT,
+        "quotaWarnBelowPercent": crate::services::quota::WARN_BELOW_PERCENT,
         "quotaKeepLastGoodMs": crate::services::quota::KEEP_LAST_GOOD_MS,
         "exchangeRateCurrencies": crate::services::exchange_rates::TARGET_CURRENCIES,
         "customIcon": {

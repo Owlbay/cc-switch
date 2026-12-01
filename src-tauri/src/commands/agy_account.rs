@@ -68,20 +68,17 @@ pub async fn agy_account_quota(
 }
 
 /// 只读这个账号最近一次查到的额度，不读钥匙串、不启动 `agy`。授权中心展示非当前登录账号
-/// 的历史额度时用。先看额度仓库；仓库不落盘，重启后还没有它的快照时用账号表里存的那份。
+/// 的历史额度时用。读的是额度仓库；仓库不落盘，重启后还没有它的数据时由仓库把账号表里
+/// 存的那份装回来（`quota::last_known`），这里不直接读账号表。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn agy_account_last_quota(
+    app: tauri::AppHandle,
     account_id: String,
-    app_state: tauri::State<'_, crate::store::AppState>,
-    state: tauri::State<'_, AgyAccountState>,
 ) -> Result<Option<SubscriptionQuota>, String> {
-    let snapshot = quota::read(&app_state.quota_store, &account_key(&account_id))
-        .and_then(|entry| entry.raw().as_subscription().cloned())
-        .filter(|quota| quota.success);
-    match snapshot {
-        Some(quota) => Ok(Some(quota)),
-        None => Ok(state.0.last_quota(&account_id).await),
-    }
+    Ok(quota::last_known(&app, &account_key(&account_id))
+        .await
+        .and_then(|raw| raw.into_subscription())
+        .filter(|quota| quota.success))
 }
 
 /// 收录 Antigravity 当前登录的账号（已收录的号就更新副本）。状态读取不自动收录没见过
@@ -128,26 +125,36 @@ pub(crate) async fn agy_queries_live(account_id: Option<&str>, current: Option<&
 
 /// 一次 Antigravity 额度查询的结果。
 pub(crate) struct AgyFetched {
-    pub quota: SubscriptionQuota,
+    pub quota: AgyQuota,
     /// 这份结果是 agy 现在登着的这个号实时查到的；只给了快照、查询期间换了号、或平台
     /// 不能切号（不知道是哪个号）时为 `None`
     pub live_account: Option<String>,
 }
 
-/// 这个号最后一次查到的额度：这个号现在查不了时给它。
-async fn last_known(manager: &AgyAccountManager, account_id: Option<&str>) -> SubscriptionQuota {
-    let last = match account_id {
-        Some(id) => manager.last_quota(id).await,
-        None => None,
-    };
-    last.unwrap_or_else(|| SubscriptionQuota::not_found(TOOL))
-        .unavailable()
+/// 这次查询给出的额度。一次查询只有一个，随手就用掉，不为省体积多一次堆分配。
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum AgyQuota {
+    /// 刚问 agy 查到的
+    Live(SubscriptionQuota),
+    /// 这个号现在查不了（不是 agy 当前登录、网关在用、查询期间换了号）：给它最后一次查到
+    /// 的。那份数据在额度仓库里，由调用方（`services::quota`）去取；不知道是哪个号时为
+    /// `None`
+    LastKnown { account_id: Option<String> },
+}
+
+impl AgyQuota {
+    /// 「这个号现在查不了」时给界面的结果：`last` 是它最后一次查到的，没查到过就是
+    /// 「没有凭据」（界面不显示）。
+    pub(crate) fn last_known(last: Option<SubscriptionQuota>) -> SubscriptionQuota {
+        last.unwrap_or_else(|| SubscriptionQuota::not_found(TOOL))
+            .unavailable()
+    }
 }
 
 /// Antigravity 官方登录的额度，只问 agy 自己的 `/usage`（不用 agy 的身份发请求）。
 /// 不指定账号就是 agy 现在登着的号；指定的号不是 agy 当前登录、或者网关在用时，返回它最后
-/// 一次查到的。查成功的结果按账号记进账号表。多久之内不重查由统一刷新入口决定，这里每次
-/// 都真的查。`current` 是刷新入口这一次读到的 agy 当前登录（钥匙串不在这里再读一遍；
+/// 一次查到的（[`AgyQuota::LastKnown`]，数据由调用方从额度仓库取）。查成功的结果按账号
+/// 记进账号表（落盘只在这一处）。多久之内不重查由统一刷新入口决定，这里每次都真的查。`current` 是刷新入口这一次读到的 agy 当前登录（钥匙串不在这里再读一遍；
 /// 查完之后那一次是为了发现查询期间换了号，必须重读）。
 pub(crate) async fn fetch_agy_quota(
     manager: &AgyAccountManager,
@@ -157,14 +164,17 @@ pub(crate) async fn fetch_agy_quota(
     let live = crate::services::subscription_agy::get_agy_subscription_quota;
     if !crate::services::agy_account::keychain::supported() {
         return Ok(AgyFetched {
-            quota: live().await?,
+            quota: AgyQuota::Live(live().await?),
             live_account: None,
         });
     }
+    let last_known = |account_id: Option<&str>| AgyQuota::LastKnown {
+        account_id: account_id.map(str::to_string),
+    };
     let gateway = crate::services::subscription_agy::gateway_in_use().await;
     if snapshot_only(gateway, account_id, current) {
         return Ok(AgyFetched {
-            quota: last_known(manager, account_id.or(current)).await,
+            quota: last_known(account_id.or(current)),
             live_account: None,
         });
     }
@@ -175,8 +185,8 @@ pub(crate) async fn fetch_agy_quota(
         return Ok(AgyFetched {
             // 指定了账号：这份实时结果不能归到它头上，改回它已保存的上次快照
             quota: match account_id {
-                Some(account_id) => last_known(manager, Some(account_id)).await,
-                None => quota,
+                Some(account_id) => last_known(Some(account_id)),
+                None => AgyQuota::Live(quota),
             },
             live_account: None,
         });
@@ -187,7 +197,7 @@ pub(crate) async fn fetch_agy_quota(
         }
     }
     Ok(AgyFetched {
-        quota,
+        quota: AgyQuota::Live(quota),
         live_account: current.map(str::to_string),
     })
 }

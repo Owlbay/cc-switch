@@ -8,7 +8,7 @@ use tauri::Manager;
 use super::copilot::CopilotQuota;
 use super::failure::{classify, QuotaFailureKind, QuotaFetchError};
 use super::key::{QuotaAccountService, QuotaSourceKey};
-use super::refresh::{is_agy, QuotaRequest};
+use super::refresh::{is_agy, last_known, QuotaRequest};
 use super::store::{QuotaRaw, QuotaStore};
 use crate::app_config::AppType;
 use crate::proxy::providers::copilot_auth::CopilotAuthError;
@@ -269,9 +269,15 @@ pub(super) async fn fetch(
                 let state = app
                     .try_state::<commands::WorkBuddyAccountState>()
                     .ok_or_else(|| no_state("WorkBuddy"))?;
+                // 查不到新的时给的「上次结果」从仓库来（重启后由仓库从账号表装回）
+                let last = last_known(app, &request.key)
+                    .await
+                    .and_then(QuotaRaw::into_workbuddy)
+                    .and_then(|quota| quota.snapshot);
                 crate::services::workbuddy_account::account_quota(
                     std::sync::Arc::clone(&state.0),
                     account_id.clone(),
+                    last,
                 )
                 .await
                 .map(Fetched::from)
@@ -283,6 +289,55 @@ pub(super) async fn fetch(
         } => commands::query_usage_by_script(app, app_type, provider_id, request.source())
             .await
             .map(Fetched::from),
+    }
+}
+
+/// 落盘的上一次结果：只有 Antigravity、WorkBuddy 的账号表里各存着每个号最后一次查到的
+/// 额度（只有当前登着的号能实时查）。仓库不落盘，重启后由 `super::refresh::last_known`
+/// 经这里读回来。**读账号表里那份额度的只有这一处**——命令、托盘、取数函数都从仓库拿。
+///
+/// 读回来的带着「现在查不了」的类别：它是以前查到的，不算这一次的查询结果。
+pub(super) async fn load_persisted(
+    app: &tauri::AppHandle,
+    key: &QuotaSourceKey,
+) -> Option<QuotaRaw> {
+    let QuotaSourceKey::Account {
+        service,
+        account_id,
+    } = key
+    else {
+        return None;
+    };
+    match service {
+        QuotaAccountService::Agy => {
+            let accounts = app.try_state::<crate::commands::AgyAccountState>()?;
+            let quota = accounts.0.persisted_quota(account_id).await?;
+            Some(quota.unavailable().into())
+        }
+        QuotaAccountService::Workbuddy => {
+            use crate::services::workbuddy_account::{self, QuotaUnavailable, WorkBuddyQuota};
+            let state = app.try_state::<crate::commands::WorkBuddyAccountState>()?;
+            let snapshot = workbuddy_account::persisted_quota(
+                std::sync::Arc::clone(&state.0),
+                account_id.clone(),
+            )
+            .await?;
+            Some(
+                WorkBuddyQuota {
+                    snapshot: Some(snapshot),
+                    current: false,
+                    unavailable: Some(QuotaUnavailable::NotCurrent),
+                    error: None,
+                }
+                .into(),
+            )
+        }
+        QuotaAccountService::Codex
+        | QuotaAccountService::Claude
+        | QuotaAccountService::Xai
+        | QuotaAccountService::Copilot
+        | QuotaAccountService::Kimi
+        | QuotaAccountService::Codebuddy => None,
     }
 }
 
@@ -351,6 +406,22 @@ async fn fetch_agy(
     };
     let fetched =
         crate::commands::fetch_agy_quota(&accounts.0, account_id, login.account()).await?;
+    let quota = match fetched.quota {
+        crate::commands::AgyQuota::Live(quota) => quota,
+        // 这个号现在查不了：给它最后一次查到的，从仓库拿（重启后由仓库从账号表装回）
+        crate::commands::AgyQuota::LastKnown { account_id } => {
+            let last = match account_id {
+                Some(id) => {
+                    let key = QuotaSourceKey::account(QuotaAccountService::Agy, &id);
+                    last_known(app, &key)
+                        .await
+                        .and_then(QuotaRaw::into_subscription)
+                }
+                None => None,
+            };
+            crate::commands::AgyQuota::last_known(last)
+        }
+    };
     let also = match (account_id, &fetched.live_account) {
         (None, Some(current)) => vec![QuotaSourceKey::account(QuotaAccountService::Agy, current)],
         (Some(_), Some(_)) => vec![QuotaSourceKey::client_login(AppType::Agy)],
@@ -359,7 +430,7 @@ async fn fetch_agy(
     Ok(Fetched {
         also,
         agy_live_account: fetched.live_account,
-        ..Fetched::from(fetched.quota)
+        ..Fetched::from(quota)
     })
 }
 

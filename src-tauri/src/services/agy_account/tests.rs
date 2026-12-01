@@ -665,7 +665,7 @@ mod switching {
         let login = Arc::new(MemoryLogin::default());
         let manager = AgyAccountManager::with_login_store(dir.path().to_path_buf(), login.clone());
         add(&manager, "alice").await;
-        assert!(manager.last_quota("alice").await.is_none());
+        assert!(manager.persisted_quota("alice").await.is_none());
         let quota = SubscriptionQuota::not_found("agy");
         manager.record_quota("alice", &quota).await;
         manager.record_quota("nobody", &quota).await;
@@ -673,7 +673,7 @@ mod switching {
         let reopened = AgyAccountManager::with_login_store(dir.path().to_path_buf(), login);
         assert_eq!(
             reopened
-                .last_quota("alice")
+                .persisted_quota("alice")
                 .await
                 .map(|q| q.tool)
                 .as_deref(),
@@ -1040,12 +1040,15 @@ async fn last_quota_reads_stored_snapshot_without_touching_keychain() {
     };
     manager.record_quota("alice", &saved).await;
 
-    let alice = manager.last_quota("alice").await.expect("stored snapshot");
+    let alice = manager
+        .persisted_quota("alice")
+        .await
+        .expect("stored snapshot");
     assert!(alice.success);
     assert_eq!(alice.queried_at, Some(1_700_000_000_000));
     assert_eq!(alice.tiers.len(), 1);
-    assert!(manager.last_quota("bob").await.is_none());
-    assert!(manager.last_quota("missing").await.is_none());
+    assert!(manager.persisted_quota("bob").await.is_none());
+    assert!(manager.persisted_quota("missing").await.is_none());
     assert_eq!(
         *login.reads.lock().unwrap(),
         0,

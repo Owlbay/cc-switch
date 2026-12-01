@@ -4,6 +4,16 @@ use serde_json::json;
 
 use super::*;
 
+/// 同取数入口的调法：这个号上一次的结果由额度仓库给，重启后仓库里的那份就是账号表里
+/// 存的（`quota::last_known`）——测试里没有仓库，直接取账号表里那份传进去。
+async fn account_quota(
+    manager: Arc<WorkBuddyAccountManager>,
+    account_id: String,
+) -> Result<WorkBuddyQuota, crate::services::quota::QuotaFetchError> {
+    let last = quota::persisted_quota(Arc::clone(&manager), account_id.clone()).await;
+    super::account_quota(manager, account_id, last).await
+}
+
 /// 全部落在临时目录里：CC Switch 数据目录、假的 auth 目录、假的 keyblob。
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -724,10 +734,7 @@ fn quota_cache_survives_re_captures_of_the_login() {
     fx.sign_in("u-1", 2);
     manager.status().unwrap();
     let reloaded = fx.manager();
-    assert_eq!(
-        reloaded.quota_context("u-1").unwrap().unwrap().cached,
-        Some(snapshot)
-    );
+    assert_eq!(reloaded.persisted_quota("u-1"), Some(snapshot));
 }
 
 #[cfg(unix)]
