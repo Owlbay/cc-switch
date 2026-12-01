@@ -239,7 +239,7 @@ QuotaPresentation
 怎么拿：
 
 - 进程内（Rust）：`quota::view_for_card(app, provider, runtime, store)` 按卡片读，`quota::view_for_key(store, key)` 按来源键读。都只读仓库，不取数、不清快照；键由 `quota::resolve` 给出，绑了账号的卡读不到自己的键时不拿别的键顶替（#7267）。要新数据先调 `quota::refresh`（托盘悬停那样），再读。
-- 经 Tauri 命令：`get_quota_view(appType, providerId, trigger, readOnly?)`（前端封装 `subscriptionApi.getQuotaView`），返回 `{ source, view }`——这张卡解析到的来源摘要和展示模型；这张卡不查额度时返回 `null`，仓库里还没有它的快照时 `view` 为 `null`。它先经统一刷新入口替这张卡刷新一次，和别的额度命令守同样的规矩（`auto` 时“只手动查询额度”拦官方账号接口、复用窗口内不重查；确定性失败以 `Ok` 返回、`view.status` 为 `failed` / `hidden`，只有瞬时的传输层失败是 `Err`）。`readOnly: true` 时不刷新，只读仓库里现有的快照：“复制额度诊断信息”用它列出每张卡现在的展示模型，不因此多发请求。
+- 经 Tauri 命令：`get_quota_view(appType, providerId, trigger, readOnly?)`（前端封装 `subscriptionApi.getQuotaView`），返回 `{ source, view }`——这张卡解析到的来源摘要和展示模型；这张卡不查额度时返回 `null`，仓库里还没有它的快照时 `view` 为 `null`。它先经统一刷新入口替这张卡刷新一次，和别的额度命令守同样的规矩（`auto` 时“只手动查询额度”拦官方账号接口、复用窗口内不重查；确定性失败以 `Ok` 返回、`view.status` 为 `failed` / `hidden`，只有瞬时的传输层失败是 `Err`）。刷新和读用的是同一个键（`quota::refresh_view`：来源只解析一次，按平台归一后先刷新再读）。`readOnly: true` 时不刷新，只读仓库里现有的快照：“复制额度诊断信息”用它列出每张卡现在的展示模型，不因此多发请求。
 
 新展示面接入时只做两件事：拿到 `QuotaPresentation`，按自己的版面把每一行写成文字（参照 `tray.rs` 的 `localized_line`：按 `subject` 取档名，按 `value` 的种类决定写百分比、金额还是一句话）。不要读 `QuotaRaw`、不要自己拼来源键、不要自己判断失败类别。
 
@@ -275,8 +275,9 @@ QuotaPresentation
 | `subscription::tests::every_official_subscription_app_has_a_fetcher` 加 `get_subscription_quota` 里没有 `_ =>` 的 `match` | 应用表说有官方订阅额度却没有取数分支（额度静默不显示），或反过来 | 取数分支本身对不对；`is_official_card` 认不认这个应用的官方卡 |
 | `quota::tests::quota_snapshots_stay_in_quota_store` | 在额度模块之外自己攒一份额度缓存（按 `QUOTA_VALUES` 里的类型名认） | 新结果类型没加进 `QUOTA_VALUES` 时的私有缓存 |
 | `quota::tests::quota_is_written_only_through_refresh` | 绕过刷新入口直接写额度仓库（含把落盘的结果装回仓库的 `restore`） | — |
-| `quota::tests::persisted_quota_is_loaded_only_into_the_store` | 在 `load_persisted` 之外读账号表里落盘的上一次额度（`persisted_quota(`、旧的 `.last_quota(`、直接碰 `last_quota` / `quota` 字段）；在取数成功的那一处之外写它（`record_quota(`、`save_quota(`） | 新的账号服务另起一个名字不同的落盘字段 |
+| `quota::tests::persisted_quota_is_loaded_only_into_the_store` | 在 `load_persisted` 之外读账号表里落盘的上一次额度（`persisted_quota(`、旧的 `.last_quota(`、直接碰 `last_quota` / `quota` 字段）；在取数成功的那一处之外写它（`record_quota(`、`save_quota(`）。账号服务自己的目录里每个文件都查：只有访问器本身和那一处写入可以碰，取数函数自己读盘也过不了 | 新的账号服务另起一个名字不同的落盘字段 |
 | `quota::view` 的测试 | 每种形状转成的行（分组与 `groupWorst`、取整、快用完 / 已用完、余额、过期、Copilot 三项、积分与到期）、失败与 keep-last-good 的状态、按卡片只读自己的键、下发的 JSON 形状 | 新形状没加用例时它的行 |
+| `quota::refresh` 的 `refresh_view_follows_the_refresh_policies_and_reads_the_refreshed_key`、`last_known_*` | `get_quota_view` 的核心不守刷新策略（“只手动查询额度”、确定性失败以 `Ok` 返回、瞬时失败是 `Err`、只读不取数）；装回落盘结果时盖掉刚查到的、或把刚删掉的账号装回来 | 命令本体（要应用句柄） |
 | `tray::tests`（额度文字那一组） | 托盘把展示模型写成的文字逐字不变（各语言的档名、剩余 / 已用、余额、过期、失败原因、重置说明） | 托盘不画的行（Copilot 的补全和聊天、积分） |
 | `quota::tests::quota_source_is_resolved_only_here` | 在别处按用量开关、模板、绑定账号自己判断额度来源（按几个函数名和写法认） | 换个写法的来源判断 |
 | `provider_identity::tests::card_identity_is_decided_only_here` | 托盘（`tray.rs`、`tray_panel.rs`）、命令层（`commands/`）、额度模块（`services/quota/`）自己读卡上绑定的账号（`managed_account_id_for`、`.auth_binding`、`github_account_id`）、认 Copilot / OAuth / 官方登录卡（`is_github_copilot()`、`is_copilot_url(`、`ProviderKind::of(`、`is_codex_oauth()`、`is_xai_oauth()`、`is_codex_official_provider(`、`grok_direct::bound_account(`、`agy_direct::bound_account_id(`）；托盘和命令层另外不能比 category 认官方卡（`has_official_category()`、`== Some("official")`）。额度模块同样不能比 category（“账号定不出时沿用脚本路径”问 `CardIdentity::declared_official`）。有意留下的读取列在 `ALLOWED` 里并写明原因 | 这几个目录之外的文件（切换、代理转发照常读卡上的字段）；换个写法（比如自己解析 `settings_config` 里的地址）的身份判断 |
@@ -286,7 +287,7 @@ QuotaPresentation
 | `quota::store` / `quota::refresh` 的测试 | 每种形状的读写、失败占位、keep-last-good；“只手动查询额度”下自动触发不取数；确定性失败覆盖旧数据、瞬时失败不覆盖 | 新形状没加用例时它的这些行为 |
 | `quota::source` 的规则测试表、`every_card_kind_has_a_concrete_auto_query_interval` | 来源解析的规则被改坏；某种卡的定时重查间隔变了 | 没写进表的新卡种 |
 | `commands::auth` 的 `auth_providers_and_quota_account_services_map_one_to_one` | 加了账号服务，却没说明它的账号删除、登出时在哪里清快照 | 写了 `false`（自己删号）却没调 `forget_account` |
-| `frontend_parity_tests` 的 `backend_constants_match_shared_fixture`、`tests/config/backendConstants.test.ts` | 后端的展示方式、账号服务、失败类别、结果形状、卡片种类、账号的绑定方式和定不出的原因、用量模板集、展示模型的状态 / 档位分组 / Copilot 三项 / 行主体 / 行数值、`KEEP_LAST_GOOD_MS` 和前端手抄的不一致 | — |
+| `frontend_parity_tests` 的 `backend_constants_match_shared_fixture`、`tests/config/backendConstants.test.ts` | 后端的展示方式、账号服务、失败类别、结果形状、卡片种类、账号的绑定方式和定不出的原因、用量模板集、展示模型的状态 / 档位分组 / Copilot 三项 / 行主体 / 行数值、展示模型各类型的字段名（夹具里的 `quotaViewSamples`：每种行主体、行数值各一份样本，加一份 `get_quota_view` 的完整结果）、`KEEP_LAST_GOOD_MS` 和前端手抄的不一致 | 字段的取值类型（只比字段名） |
 | `frontend_parity_tests` 的 `quota_sources_match_shared_fixture` | 身份或来源解析的规则变了（夹具卡片算出的身份、额度来源、“测试”来源和提交的 `quotaSources.json` 不同）。前端卡片、弹窗测试从这份夹具取身份，没有“前端再算一遍”可比 | 夹具里没有的卡 |
 | `quotaRegistry.tsx` 的 `satisfies`（typecheck） | 后端加了展示种类或账号服务，前端登记表没加 | — |
 | `tests/components/quotaRegistry.test.tsx` | 登记表声明的缓存键和查询 hook 实际用的不一致；账号行画不出来；卡片没按后端给的间隔轮询、账号行在轮询 | 新种类没加进用例表时它的间隔 |

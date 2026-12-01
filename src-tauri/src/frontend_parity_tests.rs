@@ -389,7 +389,9 @@ mod quota_enums {
             Copilot {
                 item: CopilotItem::Premium,
             },
-            Plan { plan_name: None },
+            Plan {
+                plan_name: Some("a".to_string()),
+            },
             Credits,
             CreditExpiry,
             CreditsBalance,
@@ -413,28 +415,28 @@ mod quota_enums {
         use QuotaLineValue::*;
         let all = vec![
             Percent {
-                used_percent: 0.0,
-                left_percent: 100.0,
-                used: None,
-                remaining: None,
-                total: None,
-                unit: None,
+                used_percent: 25.0,
+                left_percent: 75.0,
+                used: Some(25.0),
+                remaining: Some(75.0),
+                total: Some(100.0),
+                unit: Some("a".to_string()),
             },
             Balance {
-                remaining: 0.0,
-                unit: None,
+                remaining: 1.5,
+                unit: Some("a".to_string()),
             },
             Used {
-                used: 0.0,
-                limit: None,
-                unit: None,
+                used: 1.5,
+                limit: Some(10.0),
+                unit: Some("a".to_string()),
             },
-            Unlimited { used: None },
+            Unlimited { used: Some(1.5) },
             NotIncluded,
             Expired,
             Expiring {
-                amount: 0.0,
-                expires_at: None,
+                amount: 1.5,
+                expires_at: Some(1),
             },
         ];
         for value in &all {
@@ -449,6 +451,61 @@ mod quota_enums {
             }
         }
         all
+    }
+
+    /// 展示模型序列化出来的样子：每种行主体、每种行数值各一行（字段都填上），加一份
+    /// `get_quota_view` 的完整结果（带失败）。前端按这些样本核对手抄类型的字段名。
+    pub(super) fn view_samples() -> Value {
+        use crate::commands::QuotaCardView;
+        use crate::services::quota::{
+            QuotaPresentation, QuotaSourceKey, QuotaSourceSummary, QuotaViewFailure, QuotaViewLine,
+        };
+
+        let line = |subject: QuotaLineSubject, value: QuotaLineValue| QuotaViewLine {
+            subject,
+            value,
+            resets_at: Some("2027-01-01T00:00:00Z".to_string()),
+            almost_out: false,
+            used_up: false,
+            group_worst: true,
+        };
+        let subjects = line_subjects();
+        let values = line_values();
+        let mut lines: Vec<QuotaViewLine> = subjects
+            .iter()
+            .map(|subject| line(subject.clone(), values[0].clone()))
+            .collect();
+        lines.extend(
+            values
+                .iter()
+                .skip(1)
+                .map(|value| line(subjects[0].clone(), value.clone())),
+        );
+        let card = QuotaCardView {
+            source: QuotaSourceSummary {
+                app: "claude".to_string(),
+                provider_id: "a".to_string(),
+                key: Some(QuotaSourceKey::account(QuotaAccountService::Claude, "a")),
+                display_kind: "claudeAccount".to_string(),
+                official_api: true,
+            },
+            view: Some(QuotaPresentation {
+                status: QuotaViewStatus::Lines,
+                shape: QuotaShape::Subscription,
+                lines: lines.clone(),
+                failure: Some(QuotaViewFailure {
+                    kind: QuotaFailureKind::Transient,
+                    message: Some("a".to_string()),
+                }),
+                plan_name: Some("a".to_string()),
+                reset_credits: Some(1),
+                queried_at: Some(1),
+                last_success_at: Some(1),
+                last_attempt_at: 2,
+                stale: true,
+            }),
+        };
+        json!({ "lines": lines, "cardView": card })
     }
 
     /// 各枚举序列化给前端的全部取值。
@@ -588,6 +645,7 @@ fn backend_constants_match_shared_fixture() {
         "providerNeedsRouting": routing,
         "appOrder": app_order,
         "quotaEnums": quota_enums::fixture(),
+        "quotaViewSamples": quota_enums::view_samples(),
     });
     let expected = serde_json::to_string_pretty(&constants).unwrap() + "\n";
     if std::env::var_os("CC_SWITCH_UPDATE_GOLDEN").is_some() {

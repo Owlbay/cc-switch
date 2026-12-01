@@ -577,5 +577,482 @@
       "expired",
       "expiring"
     ]
+  },
+  "quotaViewSamples": {
+    "lines": [
+      {
+        "subject": {
+          "kind": "tier",
+          "group": "fiveHour",
+          "tier": "a"
+        },
+        "value": {
+          "kind": "percent",
+          "usedPercent": 25.0,
+          "leftPercent": 75.0,
+          "used": 25.0,
+          "remaining": 75.0,
+          "total": 100.0,
+          "unit": "a"
+        },
+        "resetsAt": "2027-01-01T00:00:00Z",
+        "almostOut": false,
+        "usedUp": false,
+        "groupWorst": true
+      },
+      {
+        "subject": {
+          "kind": "copilot",
+          "item": "premium"
+        },
+        "value": {
+          "kind": "percent",
+          "usedPercent": 25.0,
+          "leftPercent": 75.0,
+          "used": 25.0,
+          "remaining": 75.0,
+          "total": 100.0,
+          "unit": "a"
+        },
+        "resetsAt": "2027-01-01T00:00:00Z",
+        "almostOut": false,
+        "usedUp": false,
+        "groupWorst": true
+      },
+      {
+        "subject": {
+          "kind": "plan",
+          "planName": "a"
+        },
+        "value": {
+          "kind": "percent",
+          "usedPercent": 25.0,
+          "leftPercent": 75.0,
+          "used": 25.0,
+          "remaining": 75.0,
+          "total": 100.0,
+          "unit": "a"
+        },
+        "resetsAt": "2027-01-01T00:00:00Z",
+        "almostOut": false,
+        "usedUp": false,
+        "groupWorst": true
+      },
+      {
+        "subject": {
+          "kind": "credits"
+        },
+        "value": {
+          "kind": "percent",
+          "usedPercent": 25.0,
+          "leftPercent": 75.0,
+          "used": 25.0,
+          "remaining": 75.0,
+          "total": 100.0,
+          "unit": "a"
+        },
+        "resetsAt": "2027-01-01T00:00:00Z",
+        "almostOut": false,
+        "usedUp": false,
+        "groupWorst": true
+      },
+      {
+        "subject": {
+          "kind": "creditExpiry"
+        },
+        "value": {
+          "kind": "percent",
+          "usedPercent": 25.0,
+          "leftPercent": 75.0,
+          "used": 25.0,
+          "remaining": 75.0,
+          "total": 100.0,
+          "unit": "a"
+        },
+        "resetsAt": "2027-01-01T00:00:00Z",
+        "almostOut": false,
+        "usedUp": false,
+        "groupWorst": true
+      },
+      {
+        "subject": {
+          "kind": "creditsBalance"
+        },
+        "value": {
+          "kind": "percent",
+          "usedPercent": 25.0,
+          "leftPercent": 75.0,
+          "used": 25.0,
+          "remaining": 75.0,
+          "total": 100.0,
+          "unit": "a"
+        },
+        "resetsAt": "2027-01-01T00:00:00Z",
+        "almostOut": false,
+        "usedUp": false,
+        "groupWorst": true
+      },
+      {
+        "subject": {
+          "kind": "extraUsage"
+        },
+        "value": {
+          "kind": "percent",
+          "usedPercent": 25.0,
+          "leftPercent": 75.0,
+          "used": 25.0,
+          "remaining": 75.0,
+          "total": 100.0,
+          "unit": "a"
+        },
+        "resetsAt": "2027-01-01T00:00:00Z",
+        "almostOut": false,
+        "usedUp": false,
+        "groupWorst": true
+      },
+      {
+        "subject": {
+          "kind": "tier",
+          "group": "fiveHour",
+          "tier": "a"
+        },
+        "value": {
+          "kind": "balance",
+          "remaining": 1.5,
+          "unit": "a"
+        },
+        "resetsAt": "2027-01-01T00:00:00Z",
+        "almostOut": false,
+        "usedUp": false,
+        "groupWorst": true
+      },
+      {
+        "subject": {
+          "kind": "tier",
+          "group": "fiveHour",
+          "tier": "a"
+        },
+        "value": {
+          "kind": "used",
+          "used": 1.5,
+          "limit": 10.0,
+          "unit": "a"
+        },
+        "resetsAt": "2027-01-01T00:00:00Z",
+        "almostOut": false,
+        "usedUp": false,
+        "groupWorst": true
+      },
+      {
+        "subject": {
+          "kind": "tier",
+          "group": "fiveHour",
+          "tier": "a"
+        },
+        "value": {
+          "kind": "unlimited",
+          "used": 1.5
+        },
+        "resetsAt": "2027-01-01T00:00:00Z",
+        "almostOut": false,
+        "usedUp": false,
+        "groupWorst": true
+      },
+      {
+        "subject": {
+          "kind": "tier",
+          "group": "fiveHour",
+          "tier": "a"
+        },
+        "value": {
+          "kind": "notIncluded"
+        },
+        "resetsAt": "2027-01-01T00:00:00Z",
+        "almostOut": false,
+        "usedUp": false,
+        "groupWorst": true
+      },
+      {
+        "subject": {
+          "kind": "tier",
+          "group": "fiveHour",
+          "tier": "a"
+        },
+        "value": {
+          "kind": "expired"
+        },
+        "resetsAt": "2027-01-01T00:00:00Z",
+        "almostOut": false,
+        "usedUp": false,
+        "groupWorst": true
+      },
+      {
+        "subject": {
+          "kind": "tier",
+          "group": "fiveHour",
+          "tier": "a"
+        },
+        "value": {
+          "kind": "expiring",
+          "amount": 1.5,
+          "expiresAt": 1
+        },
+        "resetsAt": "2027-01-01T00:00:00Z",
+        "almostOut": false,
+        "usedUp": false,
+        "groupWorst": true
+      }
+    ],
+    "cardView": {
+      "source": {
+        "app": "claude",
+        "providerId": "a",
+        "key": {
+          "kind": "account",
+          "service": "claude",
+          "accountId": "a"
+        },
+        "displayKind": "claudeAccount",
+        "officialApi": true
+      },
+      "view": {
+        "status": "lines",
+        "shape": "subscription",
+        "lines": [
+          {
+            "subject": {
+              "kind": "tier",
+              "group": "fiveHour",
+              "tier": "a"
+            },
+            "value": {
+              "kind": "percent",
+              "usedPercent": 25.0,
+              "leftPercent": 75.0,
+              "used": 25.0,
+              "remaining": 75.0,
+              "total": 100.0,
+              "unit": "a"
+            },
+            "resetsAt": "2027-01-01T00:00:00Z",
+            "almostOut": false,
+            "usedUp": false,
+            "groupWorst": true
+          },
+          {
+            "subject": {
+              "kind": "copilot",
+              "item": "premium"
+            },
+            "value": {
+              "kind": "percent",
+              "usedPercent": 25.0,
+              "leftPercent": 75.0,
+              "used": 25.0,
+              "remaining": 75.0,
+              "total": 100.0,
+              "unit": "a"
+            },
+            "resetsAt": "2027-01-01T00:00:00Z",
+            "almostOut": false,
+            "usedUp": false,
+            "groupWorst": true
+          },
+          {
+            "subject": {
+              "kind": "plan",
+              "planName": "a"
+            },
+            "value": {
+              "kind": "percent",
+              "usedPercent": 25.0,
+              "leftPercent": 75.0,
+              "used": 25.0,
+              "remaining": 75.0,
+              "total": 100.0,
+              "unit": "a"
+            },
+            "resetsAt": "2027-01-01T00:00:00Z",
+            "almostOut": false,
+            "usedUp": false,
+            "groupWorst": true
+          },
+          {
+            "subject": {
+              "kind": "credits"
+            },
+            "value": {
+              "kind": "percent",
+              "usedPercent": 25.0,
+              "leftPercent": 75.0,
+              "used": 25.0,
+              "remaining": 75.0,
+              "total": 100.0,
+              "unit": "a"
+            },
+            "resetsAt": "2027-01-01T00:00:00Z",
+            "almostOut": false,
+            "usedUp": false,
+            "groupWorst": true
+          },
+          {
+            "subject": {
+              "kind": "creditExpiry"
+            },
+            "value": {
+              "kind": "percent",
+              "usedPercent": 25.0,
+              "leftPercent": 75.0,
+              "used": 25.0,
+              "remaining": 75.0,
+              "total": 100.0,
+              "unit": "a"
+            },
+            "resetsAt": "2027-01-01T00:00:00Z",
+            "almostOut": false,
+            "usedUp": false,
+            "groupWorst": true
+          },
+          {
+            "subject": {
+              "kind": "creditsBalance"
+            },
+            "value": {
+              "kind": "percent",
+              "usedPercent": 25.0,
+              "leftPercent": 75.0,
+              "used": 25.0,
+              "remaining": 75.0,
+              "total": 100.0,
+              "unit": "a"
+            },
+            "resetsAt": "2027-01-01T00:00:00Z",
+            "almostOut": false,
+            "usedUp": false,
+            "groupWorst": true
+          },
+          {
+            "subject": {
+              "kind": "extraUsage"
+            },
+            "value": {
+              "kind": "percent",
+              "usedPercent": 25.0,
+              "leftPercent": 75.0,
+              "used": 25.0,
+              "remaining": 75.0,
+              "total": 100.0,
+              "unit": "a"
+            },
+            "resetsAt": "2027-01-01T00:00:00Z",
+            "almostOut": false,
+            "usedUp": false,
+            "groupWorst": true
+          },
+          {
+            "subject": {
+              "kind": "tier",
+              "group": "fiveHour",
+              "tier": "a"
+            },
+            "value": {
+              "kind": "balance",
+              "remaining": 1.5,
+              "unit": "a"
+            },
+            "resetsAt": "2027-01-01T00:00:00Z",
+            "almostOut": false,
+            "usedUp": false,
+            "groupWorst": true
+          },
+          {
+            "subject": {
+              "kind": "tier",
+              "group": "fiveHour",
+              "tier": "a"
+            },
+            "value": {
+              "kind": "used",
+              "used": 1.5,
+              "limit": 10.0,
+              "unit": "a"
+            },
+            "resetsAt": "2027-01-01T00:00:00Z",
+            "almostOut": false,
+            "usedUp": false,
+            "groupWorst": true
+          },
+          {
+            "subject": {
+              "kind": "tier",
+              "group": "fiveHour",
+              "tier": "a"
+            },
+            "value": {
+              "kind": "unlimited",
+              "used": 1.5
+            },
+            "resetsAt": "2027-01-01T00:00:00Z",
+            "almostOut": false,
+            "usedUp": false,
+            "groupWorst": true
+          },
+          {
+            "subject": {
+              "kind": "tier",
+              "group": "fiveHour",
+              "tier": "a"
+            },
+            "value": {
+              "kind": "notIncluded"
+            },
+            "resetsAt": "2027-01-01T00:00:00Z",
+            "almostOut": false,
+            "usedUp": false,
+            "groupWorst": true
+          },
+          {
+            "subject": {
+              "kind": "tier",
+              "group": "fiveHour",
+              "tier": "a"
+            },
+            "value": {
+              "kind": "expired"
+            },
+            "resetsAt": "2027-01-01T00:00:00Z",
+            "almostOut": false,
+            "usedUp": false,
+            "groupWorst": true
+          },
+          {
+            "subject": {
+              "kind": "tier",
+              "group": "fiveHour",
+              "tier": "a"
+            },
+            "value": {
+              "kind": "expiring",
+              "amount": 1.5,
+              "expiresAt": 1
+            },
+            "resetsAt": "2027-01-01T00:00:00Z",
+            "almostOut": false,
+            "usedUp": false,
+            "groupWorst": true
+          }
+        ],
+        "failure": {
+          "kind": "transient",
+          "message": "a"
+        },
+        "planName": "a",
+        "resetCredits": 1,
+        "queriedAt": 1,
+        "lastSuccessAt": 1,
+        "lastAttemptAt": 2,
+        "stale": true
+      }
+    }
   }
 }

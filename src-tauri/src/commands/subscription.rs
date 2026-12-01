@@ -85,14 +85,17 @@ pub async fn get_quota_view(
     let Some(source) = quota::resolve(&app_type, &provider, &runtime) else {
         return Ok(None);
     };
-    if !read_only.unwrap_or(false) {
-        if let Some(request) = source.request() {
-            let request = request.for_card(app_type.clone(), &provider_id);
-            quota::refresh_interactive(&app, request, trigger).await?;
-        }
-    }
+    // 刷新的键就是读的键：来源只解析这一次
+    let view = quota::refresh_view(
+        &app,
+        &source,
+        (app_type.clone(), provider_id.clone()),
+        trigger,
+        read_only.unwrap_or(false),
+    )
+    .await?;
     Ok(Some(QuotaCardView {
-        view: quota::view_for_card(&app_type, &provider, &runtime, &state.quota_store),
+        view,
         source: source.summary(&app_type, &provider_id),
     }))
 }

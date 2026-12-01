@@ -799,17 +799,6 @@ fn percent_line(
     }
 }
 
-/// 一档额度写成一行（`utilization` 是已用百分比）。
-#[cfg(test)]
-fn tier_line(
-    texts: &TrayTexts,
-    label: &'static str,
-    utilization: f64,
-    resets_at: Option<String>,
-) -> QuotaLine {
-    percent_line(texts, label, quota::left_percent(utilization), resets_at)
-}
-
 fn amount(value: f64, unit: Option<&str>) -> String {
     // `{:.2}` 会把 -0.0 和舍入到 0 的小负数写成 -0.00（DeepSeek 欠费归零时就回 "-0.00"）
     let rounded = (value * 100.0).round() / 100.0;

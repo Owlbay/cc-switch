@@ -2421,10 +2421,11 @@ fn service_down_shows_the_problem_row_and_needs_attention_instead_of_quota() {
     mapping.needs_routing = true;
     let mut desktop = snapshot(AppType::ClaudeDesktop, TrayMode::Route, vec![mapping]);
     desktop.service_down = true;
-    desktop.quota = Some(QuotaView::Lines(vec![tier_line(
+    // 每周已用 20%
+    desktop.quota = Some(QuotaView::Lines(vec![percent_line(
         &zh(),
         zh().tier_weekly,
-        20.0,
+        80.0,
         None,
     )]));
     let mut apps = [desktop];

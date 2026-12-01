@@ -108,7 +108,6 @@ fn tiers_are_ordered_by_group_and_the_most_used_of_each_group_is_marked() {
         }
     );
     assert!(sonnet.almost_out && !sonnet.used_up);
-    assert!(view.almost_out());
     assert!(!view.stale && view.failure.is_none());
     assert_eq!(view.queried_at, Some(1_000));
 }
@@ -144,7 +143,6 @@ fn left_is_rounded_and_never_negative_and_used_up_is_not_almost_out() {
         .map(|line| (line.almost_out, line.used_up))
         .collect();
     assert_eq!(flags, [(false, true), (true, false)]);
-    assert!(!view.almost_out(), "有一档用完了就不再说快用完");
     assert_eq!(worst_left([]), f64::INFINITY);
     assert!(is_almost_out(19.0) && !is_almost_out(20.0) && !is_almost_out(0.0));
 }
@@ -294,7 +292,6 @@ fn script_results_become_tier_and_plan_lines() {
         view.queried_at, view.last_success_at,
         "脚本结果不记查询时间"
     );
-    assert!(!view.almost_out(), "有一行过期 / 用完时不再说快用完");
 }
 
 /// Copilot 账号的原始用量：三项各一行，共用重置日期；不限量的不出行，计划不含的写「不含」。
@@ -342,7 +339,7 @@ fn copilot_usage_lists_the_three_items() {
         }
     );
     assert_eq!(pro.lines[0].resets_at.as_deref(), Some("2026-12-01"));
-    assert!(pro.almost_out());
+    assert!(pro.lines[0].almost_out);
 
     let free = shown(quota(
         "free_limited_copilot",
@@ -473,10 +470,28 @@ fn buddy_credits_and_their_expiries() {
     codebuddy.error = None;
     codebuddy.total = 0.0;
     codebuddy.remaining = 0.0;
-    let empty = shown(codebuddy);
+    let empty = shown(codebuddy.clone());
     assert_eq!(empty.shape, QuotaShape::Codebuddy);
     assert_eq!(empty.lines.len(), 1);
     assert!(empty.lines[0].used_up && !empty.lines[0].almost_out);
+
+    // 快用完 / 已用完和别的行同一条规则，看取整后的剩余百分比：19.6% 写出来是「剩余 20%」，
+    // 不算快用完；0.4% 写出来是 0%，算用完
+    for (remaining, left, almost_out, used_up) in [
+        (196.0, 20.0, false, false),
+        (194.0, 19.0, true, false),
+        (4.0, 0.0, false, true),
+    ] {
+        codebuddy.total = 1000.0;
+        codebuddy.remaining = remaining;
+        let line = &shown(codebuddy.clone()).lines[0];
+        assert_eq!(
+            (line.left_rank(), line.almost_out, line.used_up),
+            (left, almost_out, used_up),
+            "{remaining}"
+        );
+        assert_eq!(line.almost_out, is_almost_out(line.left_rank()));
+    }
 }
 
 /// 失败怎么画：没登录不显示；登录过期、令牌待刷新、配置错误带着类别和报错原文；瞬时失败
@@ -545,9 +560,57 @@ fn failures_carry_their_kind_and_transient_ones_keep_the_last_good_lines() {
     assert_eq!(kept.status, QuotaViewStatus::Lines);
     assert!(kept.stale);
     assert_eq!(kind(&kept), Some(QuotaFailureKind::Transient));
+    assert_eq!(kept.failure.as_ref().unwrap().message, None);
     assert_eq!(kept.lines.len(), 1);
     assert_eq!(expired.status, QuotaViewStatus::Failed);
     assert!(expired.lines.is_empty() && !expired.stale);
+
+    // 画着上一次成功的结果时，失败原因里不带那份成功结果自己的凭据说明
+    let store = QuotaStore::new();
+    let mut good = subscription(vec![tier(TIER_FIVE_HOUR, 10.0)]);
+    good.credential_message = Some("token expires in 3 days".to_string());
+    store.seed(key(), good.clone());
+    assert!(view_for_key(&store, &key()).unwrap().failure.is_none());
+    store.seed_error(key(), "timed out");
+    let stale = view_for_key(&store, &key()).unwrap();
+    assert!(stale.stale);
+    assert_eq!(
+        stale.failure,
+        Some(QuotaViewFailure {
+            kind: QuotaFailureKind::Transient,
+            message: None
+        })
+    );
+    // 「现在查不了、给的是上次查到的」同样是一份成功的数据
+    let store = QuotaStore::new();
+    store.seed(key(), good.unavailable());
+    let last_known = view_for_key(&store, &key()).unwrap();
+    assert!(last_known.stale);
+    assert_eq!(last_known.failure.unwrap().message, None);
+    // WorkBuddy 把上一次的数据和这次的报错放在一个结果里：报错照给
+    let store = QuotaStore::new();
+    store.seed(
+        key(),
+        QuotaRaw::Workbuddy(WorkBuddyQuota {
+            snapshot: Some(
+                serde_json::from_value(json!({
+                    "total": 10.0, "remaining": 4.0, "used": 6.0, "queriedAt": 1
+                }))
+                .expect("snapshot"),
+            ),
+            current: true,
+            unavailable: Some(QuotaUnavailable::Failed),
+            error: Some("ipc refused".to_string()),
+        }),
+    );
+    let workbuddy = view_for_key(&store, &key()).unwrap();
+    assert_eq!(
+        workbuddy
+            .failure
+            .and_then(|failure| failure.message)
+            .as_deref(),
+        Some("ipc refused")
+    );
 
     // 没登录之后断网：还是「没登录」，不显示
     let store = QuotaStore::new();

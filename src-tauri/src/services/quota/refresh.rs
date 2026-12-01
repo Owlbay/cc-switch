@@ -23,6 +23,7 @@ use super::fetch::{
 use super::key::{QuotaAccountService, QuotaSourceKey};
 use super::source::QuotaSource;
 use super::store::{QuotaEntry, QuotaRaw, QuotaShape, QuotaStore};
+use super::view::{view_for_key, QuotaPresentation};
 use crate::app_config::AppType;
 use crate::services::claude_account::AccountPlan;
 use crate::store::AppState;
@@ -234,26 +235,42 @@ pub async fn last_known(app: &tauri::AppHandle, key: &QuotaSourceKey) -> Option<
     last_known_with(&state.quota_store, key, || load_persisted(app, key)).await
 }
 
-/// [`last_known`] 的核心（不碰应用句柄，方便测试）：`load` 读落盘的那份。
+/// [`last_known`] 的核心（不碰应用句柄，方便测试）：`load` 读落盘的那份（账号不在了就
+/// 读不到）。
+///
+/// 读盘期间别人可能动了这个键，两头都要防：
+/// - 实时查询刚把结果写进来（装不回去）：给仓库里现在那份，不拿盘上的旧值顶掉新的；
+/// - 账号刚被删、快照刚清掉（`forget_account`）：装回去之后再读一次盘，账号已经不在
+///   就把刚装的撤掉。删除是先删账号再清快照，所以要么这里看到账号没了，要么清快照
+///   排在装回之后，两种顺序都不会留下已删账号的条目。
 pub(crate) async fn last_known_with<F, Fut>(
     store: &QuotaStore,
     key: &QuotaSourceKey,
     load: F,
 ) -> Option<QuotaRaw>
 where
-    F: FnOnce() -> Fut,
+    F: Fn() -> Fut,
     Fut: Future<Output = Option<QuotaRaw>>,
 {
-    let held = store
-        .with_entry(key, |entry| {
-            entry.raw().success().then(|| entry.raw().clone())
-        })
-        .flatten();
-    if held.is_some() {
-        return held;
+    let held = || {
+        store
+            .with_entry(key, |entry| {
+                entry.raw().success().then(|| entry.raw().clone())
+            })
+            .flatten()
+    };
+    if let Some(raw) = held() {
+        return Some(raw);
     }
     let persisted = load().await?;
-    store.restore(key.clone(), persisted.clone());
+    if !store.restore(key.clone(), persisted.clone()) {
+        // 条目里只是失败占位时仍给盘上的那份，占位不动
+        return held().or(Some(persisted));
+    }
+    if load().await.is_none() {
+        store.invalidate(key);
+        return None;
+    }
     Some(persisted)
 }
 
@@ -510,6 +527,51 @@ fn log_decision(request: &QuotaRequest, trigger: QuotaTrigger, outcome: &str) {
         source_label(&request.key),
         request.official,
     );
+}
+
+/// 替一张卡刷新一次，再给它现在的展示模型（`get_quota_view` 命令用）。`read_only` 时不
+/// 刷新，只读仓库里现有的快照。来源没有键（定不出账号）、仓库里还没有它的快照时为 `None`。
+///
+/// 刷新和读用的是同一个键：先按平台归一（不能切号的平台 Antigravity 账号的额度存在客户端
+/// 登录的键下），再刷新、再读。
+pub async fn refresh_view(
+    app: &tauri::AppHandle,
+    source: &QuotaSource,
+    card: (AppType, String),
+    trigger: QuotaTrigger,
+    read_only: bool,
+) -> Result<Option<QuotaPresentation>, String> {
+    let Some(request) = source.request() else {
+        return Ok(None);
+    };
+    let state = app
+        .try_state::<AppState>()
+        .ok_or_else(|| missing_state("App"))?;
+    let request = request.for_card(card.0, card.1);
+    refresh_view_with(&state.quota_store, request, read_only, |request| {
+        refresh_interactive(app, request, trigger)
+    })
+    .await
+}
+
+/// [`refresh_view`] 的核心（不碰应用句柄，方便测试）：`refresh` 是这一次刷新。刷新报错
+/// （只有瞬时的传输层失败）原样返回；别的结果都已经落在仓库里，读出来就是。
+pub(crate) async fn refresh_view_with<F, Fut, E>(
+    store: &QuotaStore,
+    request: QuotaRequest,
+    read_only: bool,
+    refresh: F,
+) -> Result<Option<QuotaPresentation>, E>
+where
+    F: FnOnce(QuotaRequest) -> Fut,
+    Fut: Future<Output = Result<Refreshed, E>>,
+{
+    let request = normalized(request);
+    let key = request.key.clone();
+    if !read_only {
+        refresh(request).await?;
+    }
+    Ok(view_for_key(store, &key))
 }
 
 /// 界面上的额度命令用的刷新：时效按键取（见 [`interactive_max_age`]）。
@@ -1568,9 +1630,12 @@ mod tests {
         let loads = AtomicUsize::new(0);
         let load = |persisted: Option<SubscriptionQuota>| {
             let loads = &loads;
-            move || async move {
-                loads.fetch_add(1, Ordering::SeqCst);
-                persisted.map(|quota| QuotaRaw::from(quota.unavailable()))
+            move || {
+                let persisted = persisted.clone();
+                async move {
+                    loads.fetch_add(1, Ordering::SeqCst);
+                    persisted.map(|quota| QuotaRaw::from(quota.unavailable()))
+                }
             }
         };
         let plan = |raw: Option<QuotaRaw>| {
@@ -1617,6 +1682,271 @@ mod tests {
         assert_eq!(entry.failure(), Some(QuotaFailureKind::ConfigError));
         assert!(!entry.raw().success());
         assert_eq!(entry.last_attempt_at(), attempted);
+    }
+
+    /// 读盘期间实时查询把结果写进了这个键：给仓库里现在那份。拿盘上的旧值回去，取数函数
+    /// 会把它当成「这个号上一次的额度」再写回来，盖掉刚查到的。
+    #[tokio::test]
+    async fn last_known_prefers_a_live_result_written_while_loading_from_disk() {
+        let key = QuotaSourceKey::account(QuotaAccountService::Agy, "alice");
+        let store = QuotaStore::new();
+        let raced = last_known_with(&store, &key, || async {
+            // 读盘的这一会儿，另一次刷新查到了新的
+            store.put(key.clone(), good("live"));
+            Some(QuotaRaw::from(good("stale on disk").unavailable()))
+        })
+        .await;
+        assert_eq!(raced.as_ref().and_then(plan_of), Some("live"));
+        let entry = read(&store, &key).unwrap();
+        assert_eq!(plan_of(entry.raw()), Some("live"));
+        assert_eq!(entry.failure(), None, "实时那份原样留着");
+    }
+
+    /// 读盘之后、装回之前账号被删了（`forget_account` 已经清过快照）：装回去的那份撤掉，
+    /// 仓库里不留已删账号的条目。
+    #[tokio::test]
+    async fn last_known_does_not_bring_back_an_account_deleted_meanwhile() {
+        let key = QuotaSourceKey::account(QuotaAccountService::Agy, "alice");
+        let store = QuotaStore::new();
+        let reads = AtomicUsize::new(0);
+        let gone = last_known_with(&store, &key, || async {
+            // 第一次读到；再读时账号已经不在账号表里
+            (reads.fetch_add(1, Ordering::SeqCst) == 0)
+                .then(|| QuotaRaw::from(good("saved").unavailable()))
+        })
+        .await;
+        assert!(gone.is_none());
+        assert!(!store.contains(&key));
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+
+        // 别的键下的快照不受牵连
+        let other = QuotaSourceKey::account(QuotaAccountService::Agy, "bob");
+        store.put(other.clone(), good("bob"));
+        let reads = AtomicUsize::new(0);
+        last_known_with(&store, &key, || async {
+            (reads.fetch_add(1, Ordering::SeqCst) == 0)
+                .then(|| QuotaRaw::from(good("saved").unavailable()))
+        })
+        .await;
+        assert!(store.contains(&other));
+    }
+
+    /// `get_quota_view` 的核心：替一张卡刷新一次再读展示模型，和别的额度命令守同样的规矩。
+    /// - 自动触发、开了「只手动查询额度」：官方来源不取数，给仓库里现有的（没有就是空）；
+    ///   第三方脚本照查；手动照查；
+    /// - 确定性失败以 `Ok` 返回，展示模型是失败 / 不显示；
+    /// - 瞬时的传输层失败是 `Err`，仓库里上一次的结果不动，只读再读一次就是它；
+    /// - 只读时不取数。
+    #[tokio::test]
+    async fn refresh_view_follows_the_refresh_policies_and_reads_the_refreshed_key() {
+        use crate::services::subscription::QuotaTier;
+        let tiers = |used: f64| {
+            let mut quota = good("pro");
+            quota.tiers = vec![QuotaTier {
+                name: crate::services::subscription::TIER_FIVE_HOUR.to_string(),
+                utilization: used,
+                resets_at: None,
+                used_value_usd: None,
+                max_value_usd: None,
+            }];
+            quota
+        };
+        let fetches = AtomicUsize::new(0);
+        // 一次刷新：`outcome` 是取数函数这次的结果
+        let view = |store: &'static QuotaStore,
+                    key: QuotaSourceKey,
+                    manual_only: bool,
+                    trigger: QuotaTrigger,
+                    read_only: bool,
+                    outcome: Result<QuotaRaw, QuotaFetchError>| {
+            let fetches = &fetches;
+            async move {
+                refresh_view_with(
+                    store,
+                    QuotaRequest::new(key),
+                    read_only,
+                    |request| async move {
+                        let max_age = interactive_max_age(&request.key, trigger);
+                        refresh_with(
+                            store,
+                            manual_only,
+                            &request,
+                            max_age,
+                            trigger,
+                            None,
+                            || async move {
+                                fetches.fetch_add(1, Ordering::SeqCst);
+                                outcome.map(Fetched::from)
+                            },
+                        )
+                        .await
+                    },
+                )
+                .await
+            }
+        };
+        let fresh = || -> &'static QuotaStore { Box::leak(Box::new(QuotaStore::new())) };
+        let left = |view: &QuotaPresentation| view.lines[0].left_rank();
+        use crate::services::quota::QuotaViewStatus::{Failed, Hidden, Lines};
+
+        // 「只手动查询额度」：自动触发的官方来源不取数
+        let store = fresh();
+        let blocked = view(
+            store,
+            official(),
+            true,
+            QuotaTrigger::Auto,
+            false,
+            Ok(tiers(10.0).into()),
+        )
+        .await
+        .unwrap();
+        assert!(blocked.is_none(), "没查过：没有展示模型");
+        assert_eq!(fetches.load(Ordering::SeqCst), 0);
+        // 手动照查
+        let manual = view(
+            store,
+            official(),
+            true,
+            QuotaTrigger::Manual,
+            false,
+            Ok(tiers(10.0).into()),
+        )
+        .await
+        .unwrap()
+        .expect("fetched");
+        assert_eq!((manual.status, left(&manual)), (Lines, 90.0));
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+        // 之后自动触发仍不取数，给现有的
+        let kept = view(
+            store,
+            official(),
+            true,
+            QuotaTrigger::Auto,
+            false,
+            Ok(tiers(50.0).into()),
+        )
+        .await
+        .unwrap()
+        .expect("existing snapshot");
+        assert_eq!(left(&kept), 90.0);
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+        // 第三方脚本不受这个开关约束
+        let script_ok = UsageResult {
+            failure_kind: None,
+            success: true,
+            data: Some(vec![crate::provider::UsageData {
+                plan_name: None,
+                extra: None,
+                is_valid: Some(true),
+                invalid_message: None,
+                total: None,
+                used: None,
+                remaining: Some(5.0),
+                unit: None,
+            }]),
+            error: None,
+        };
+        let relay = view(
+            store,
+            third_party(),
+            true,
+            QuotaTrigger::Auto,
+            false,
+            Ok(script_ok.into()),
+        )
+        .await
+        .unwrap()
+        .expect("script fetched");
+        assert_eq!(relay.status, Lines);
+        assert_eq!(fetches.load(Ordering::SeqCst), 2);
+
+        // 确定性失败：Ok，展示模型按失败 / 不显示
+        let store = fresh();
+        for (error, status, kind) in [
+            (
+                QuotaFetchError::login_expired("rejected"),
+                Failed,
+                QuotaFailureKind::LoginExpired,
+            ),
+            (
+                QuotaFetchError::config("HTTP 403"),
+                Failed,
+                QuotaFailureKind::ConfigError,
+            ),
+            (
+                QuotaFetchError::no_credentials("no account"),
+                Hidden,
+                QuotaFailureKind::NoCredentials,
+            ),
+        ] {
+            let message = error.message.clone();
+            let failed = view(
+                store,
+                official(),
+                false,
+                QuotaTrigger::Manual,
+                false,
+                Err(error),
+            )
+            .await
+            .expect("deterministic failures are Ok")
+            .expect("failure placeholder");
+            assert_eq!(failed.status, status, "{kind:?}");
+            let failure = failed.failure.expect("failure");
+            assert_eq!(failure.kind, kind);
+            assert_eq!(failure.message.as_deref(), Some(message.as_str()));
+        }
+        let failed_result = view(
+            store,
+            official(),
+            false,
+            QuotaTrigger::Manual,
+            false,
+            Ok(failed(QuotaFailureKind::ConfigError).into()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(failed_result.status, Failed);
+
+        // 瞬时的传输层失败：Err；上一次的结果不动，只读读到的是它（标成上一次的）
+        let store = fresh();
+        let query = |outcome, read_only| {
+            view(
+                store,
+                official(),
+                false,
+                QuotaTrigger::Manual,
+                read_only,
+                outcome,
+            )
+        };
+        query(Ok(tiers(25.0).into()), false).await.unwrap();
+        let before = fetches.load(Ordering::SeqCst);
+        let error = query(Err(QuotaFetchError::transient("timed out")), false)
+            .await
+            .expect_err("transient errors are Err");
+        assert_eq!(error.kind, QuotaFailureKind::Transient);
+        assert_eq!(fetches.load(Ordering::SeqCst), before + 1);
+        let read = query(Ok(tiers(99.0).into()), true)
+            .await
+            .unwrap()
+            .expect("last good snapshot");
+        assert_eq!((read.status, left(&read), read.stale), (Lines, 75.0, true));
+        assert_eq!(fetches.load(Ordering::SeqCst), before + 1, "只读不取数");
+        // 从没查过的键只读：没有展示模型
+        assert!(view(
+            store,
+            third_party(),
+            false,
+            QuotaTrigger::Manual,
+            true,
+            Ok(tiers(1.0).into())
+        )
+        .await
+        .unwrap()
+        .is_none());
     }
 
     #[test]

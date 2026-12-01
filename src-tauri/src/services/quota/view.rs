@@ -187,7 +187,7 @@ pub struct QuotaViewLine {
 }
 
 /// 百分比怎么取整成「剩余」：四舍五入，最小 0。各展示面写的「剩余 x%」都是这个值。
-pub fn left_percent(used_percent: f64) -> f64 {
+fn left_percent(used_percent: f64) -> f64 {
     (100.0 - used_percent).round().max(0.0)
 }
 
@@ -334,11 +334,8 @@ impl QuotaPresentation {
         let failure_kind = entry.failure();
         let shown = entry.shown_at(now);
         let raw = shown.unwrap_or(entry.raw());
-        let failure = failure_kind.map(|kind| QuotaViewFailure {
-            kind,
-            // 画的是上一次的结果时，结果里没有这次失败的文案
-            message: failure_message(entry.raw()),
-        });
+        // 画的是上一次成功的结果时，结果里没有这次失败的文案
+        let message = failure_message(entry.raw());
         let failed = |kind: QuotaFailureKind| Self {
             status: if shown.is_some() && kind == QuotaFailureKind::NoCredentials {
                 QuotaViewStatus::Hidden
@@ -349,7 +346,7 @@ impl QuotaPresentation {
             lines: Vec::new(),
             failure: Some(QuotaViewFailure {
                 kind,
-                message: failure_message(entry.raw()),
+                message: message.clone(),
             }),
             plan_name: None,
             reset_credits: None,
@@ -373,7 +370,7 @@ impl QuotaPresentation {
                 QuotaViewStatus::Hidden
             },
             shape: raw.shape(),
-            failure,
+            failure: failure_kind.map(|kind| QuotaViewFailure { kind, message }),
             plan_name: plan_name(raw),
             reset_credits: reset_credits(raw).filter(|_| drawn),
             queried_at: queried_at(raw).or(entry.last_success_at()),
@@ -382,11 +379,6 @@ impl QuotaPresentation {
             stale: drawn && failure_kind.is_some(),
             lines,
         }
-    }
-
-    /// 快用完：没有哪一行已经用完 / 过期，且有一行剩余不到 [`WARN_BELOW_PERCENT`]。
-    pub fn almost_out(&self) -> bool {
-        is_almost_out(worst_left(self.lines.iter().map(QuotaViewLine::left_rank)))
     }
 }
 
@@ -696,7 +688,8 @@ impl Credits<'_> {
                 0.0
             };
             let used_percent = 100.0 - left;
-            let mut line = QuotaViewLine::new(
+            // 快用完 / 已用完和别的按比例的行同一条规则：看取整后的剩余百分比
+            QuotaViewLine::new(
                 QuotaLineSubject::Credits,
                 QuotaLineValue::Percent {
                     used_percent,
@@ -706,11 +699,7 @@ impl Credits<'_> {
                     total: Some(self.total),
                     unit: None,
                 },
-            );
-            // 用没用完看积分数，不看取整后的百分比
-            line.used_up = self.remaining <= 0.0;
-            line.almost_out = !line.used_up && left < WARN_BELOW_PERCENT;
-            line
+            )
         };
         let expiries = self
             .expiries
@@ -764,9 +753,12 @@ fn queried_at(raw: &QuotaRaw) -> Option<i64> {
     }
 }
 
-/// 结果里带的报错文案。
+/// 没查到的结果里带的报错文案。成功的结果没有失败文案（它的凭据说明、提示不算）；
+/// WorkBuddy 的结果把上一次的数据和这一次没查成的报错放在一起，报错照给。
 fn failure_message(raw: &QuotaRaw) -> Option<String> {
     let message = match raw {
+        QuotaRaw::Workbuddy(quota) => quota.error.clone(),
+        _ if raw.success() => None,
         QuotaRaw::Subscription(quota) => quota
             .error
             .clone()
@@ -774,7 +766,6 @@ fn failure_message(raw: &QuotaRaw) -> Option<String> {
         QuotaRaw::Script(result) => result.error.clone(),
         QuotaRaw::Copilot(quota) => quota.error.clone(),
         QuotaRaw::Codebuddy(quota) => quota.error.clone(),
-        QuotaRaw::Workbuddy(quota) => quota.error.clone(),
     };
     message.filter(|message| !message.trim().is_empty())
 }
@@ -795,6 +786,9 @@ pub fn view_for_key(store: &QuotaStore, key: &QuotaSourceKey) -> Option<QuotaPre
 /// 键由 [`resolve`] 给出，和托盘、供应商卡片是同一条规则：只按这个来源自己的键读，绑了
 /// 账号的卡读不到自己的键时不拿别的号、客户端登录或供应商脚本留下的快照顶替（#7267）。
 /// 这张卡不查额度、定不出账号、或仓库里还没有它的快照时为 `None`。
+// 进程内的展示面按卡片读的入口；`get_quota_view` 命令刷新后按已经解析好的键读
+// （`refresh_view`），不再解析一遍，所以眼下没有调用方
+#[allow(dead_code)]
 pub fn view_for_card(
     app: &AppType,
     provider: &Provider,

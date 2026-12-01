@@ -269,16 +269,9 @@ pub(super) async fn fetch(
                 let state = app
                     .try_state::<commands::WorkBuddyAccountState>()
                     .ok_or_else(|| no_state("WorkBuddy"))?;
-                // 查不到新的时给的「上次结果」从仓库来（重启后由仓库从账号表装回）
-                let last = last_known(app, &request.key)
-                    .await
-                    .and_then(QuotaRaw::into_workbuddy)
-                    .and_then(|quota| quota.snapshot);
-                crate::services::workbuddy_account::account_quota(
-                    std::sync::Arc::clone(&state.0),
-                    account_id.clone(),
-                    last,
-                )
+                workbuddy_quota_with(std::sync::Arc::clone(&state.0), account_id, || {
+                    last_known(app, &request.key)
+                })
                 .await
                 .map(Fetched::from)
             }
@@ -290,6 +283,24 @@ pub(super) async fn fetch(
             .await
             .map(Fetched::from),
     }
+}
+
+/// WorkBuddy 账号的额度。查不到新的时给的「上次结果」由 `last_known` 给：仓库里这个键
+/// 的那份（重启后由仓库从账号表装回），取数函数自己不读账号表。
+pub(crate) async fn workbuddy_quota_with<L, Fut>(
+    manager: std::sync::Arc<crate::services::workbuddy_account::WorkBuddyAccountManager>,
+    account_id: &str,
+    last_known: L,
+) -> Result<crate::services::workbuddy_account::WorkBuddyQuota, QuotaFetchError>
+where
+    L: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Option<QuotaRaw>>,
+{
+    let last = last_known()
+        .await
+        .and_then(QuotaRaw::into_workbuddy)
+        .and_then(|quota| quota.snapshot);
+    crate::services::workbuddy_account::account_quota(manager, account_id.to_string(), last).await
 }
 
 /// 落盘的上一次结果：只有 Antigravity、WorkBuddy 的账号表里各存着每个号最后一次查到的
