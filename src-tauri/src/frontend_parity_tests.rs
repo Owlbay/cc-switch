@@ -1212,8 +1212,17 @@ mod quota_sources {
             .iter()
             .map(|(name, runtime, _)| (name.to_string(), runtime_json(runtime)))
             .collect();
-        let fixture = json!({"runtimes": runtimes, "cards": cards});
-        let expected = serde_json::to_string_pretty(&fixture).unwrap() + "\n";
+        // 一张卡一行：这份夹具是机器生成、机器读的，逐字段展开有八千多行，改一条规则就是
+        // 上百行的差异；一行一张卡时差异正好是受影响的那几张卡
+        let card_lines: Vec<String> = cards
+            .iter()
+            .map(|card| format!("    {}", serde_json::to_string(card).unwrap()))
+            .collect();
+        let expected = format!(
+            "{{\n  \"runtimes\": {},\n  \"cards\": [\n{}\n  ]\n}}\n",
+            serde_json::to_string(&Value::Object(runtimes)).unwrap(),
+            card_lines.join(",\n")
+        );
         if std::env::var_os("CC_SWITCH_UPDATE_GOLDEN").is_some() {
             std::fs::write(&path, &expected).unwrap();
         }
