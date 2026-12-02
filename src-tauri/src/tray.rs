@@ -988,17 +988,18 @@ fn localized_line(texts: &TrayTexts, line: &QuotaViewLine) -> Option<QuotaLine> 
 fn localized_view(texts: &TrayTexts, presentation: &QuotaPresentation) -> Option<QuotaView> {
     let failure = presentation.failure.as_ref().map(|failure| failure.kind);
     let failed = presentation.status == QuotaViewStatus::Failed;
-    // 瞬时失败、上一次成功的结果已经不可信（或从没成功过）：和卡片一样按失败显示
-    if failed && failure == Some(QuotaFailureKind::Transient) {
-        return Some(QuotaView::Failed(QuotaFailure::Other));
-    }
     // 这两种形状托盘不画：CodeBuddy / WorkBuddy 是累加式应用，托盘里它们的官方登录卡只是
-    // 跳到应用页的入口，不写额度
+    // 跳到应用页的入口，不写额度。查到了不画，没查到也就不写「额度查询失败」——先于下面
+    // 的失败分支判断
     if matches!(
         presentation.shape,
         QuotaShape::Codebuddy | QuotaShape::Workbuddy
     ) {
         return None;
+    }
+    // 瞬时失败、上一次成功的结果已经不可信（或从没成功过）：和卡片一样按失败显示
+    if failed && failure == Some(QuotaFailureKind::Transient) {
+        return Some(QuotaView::Failed(QuotaFailure::Other));
     }
     match presentation.status {
         QuotaViewStatus::Hidden => None,
@@ -1348,7 +1349,9 @@ impl TrayAccountLabels {
             QuotaAccountService::Copilot => &self.copilot,
             QuotaAccountService::Xai => &self.xai,
             QuotaAccountService::Agy => &self.agy,
-            // 这几家的应用不在托盘里
+            // 这几种卡的副标题不写账号（`CardKind::shows_account`），托盘也不给它们写账号名：
+            // Kimi 官方卡的卡名就是账号，CodeBuddy / WorkBuddy 的官方登录卡在托盘里只是跳到
+            // 应用页的入口
             QuotaAccountService::Kimi
             | QuotaAccountService::Codebuddy
             | QuotaAccountService::Workbuddy => return None,

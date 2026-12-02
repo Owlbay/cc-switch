@@ -249,4 +249,42 @@ describe("resolveDisplayUsage（rejected：reject 保留的旧成功按窗口过
     expect(r.data).toBe(success);
     expect(r.lastGood).toEqual({ data: success, at: now });
   });
+  // 后端在失败复用窗口里不重查，会把上一次成功的结果原样再给一遍（queriedAt 还是当时的）。
+  // 窗口锚在 queriedAt 上：这样的结果来多少次都不把窗口往后挪。
+  it("成功结果自带 queriedAt：窗口锚在查到的时刻，不随重复到达后移", () => {
+    const queriedAt = T0;
+    const reused = { ...ok(42), queriedAt };
+    // 第 9 分钟后端又把同一份结果给了一遍
+    const arrived = T0 + 9 * 60 * 1000;
+    const seen = resolveDisplayUsage(reused, arrived, null, arrived);
+    expect(seen.data).toBe(reused);
+    expect(seen.lastGood).toEqual({ data: reused, at: queriedAt });
+
+    // 第 10 分钟起后端按瞬时失败返回：上次成功已满 10 分钟，不再掩盖
+    const now = T0 + KEEP_LAST_GOOD_MS;
+    const failure = fail();
+    const masked = resolveDisplayUsage(failure, now, seen.lastGood, now);
+    expect(masked.data).toBe(failure);
+
+    // 还在窗口内时照常掩盖
+    const within = T0 + KEEP_LAST_GOOD_MS - 1;
+    expect(
+      resolveDisplayUsage(fail(), within, seen.lastGood, within).data,
+    ).toBe(reused);
+
+    // reject 分支同样按 queriedAt：react-query 留着的是那份重复到达的旧结果
+    const rejected = resolveDisplayUsage(reused, arrived, null, now, {
+      rejected: true,
+    });
+    expect(rejected.data).toBeUndefined();
+    expect(rejected.lastGood).toEqual({ data: reused, at: queriedAt });
+  });
+
+  it("queriedAt 缺失、为 0 或晚于到达时刻：按到达时刻", () => {
+    for (const queriedAt of [undefined, null, 0, T0 + 5_000]) {
+      const success = { ...ok(42), queriedAt };
+      const r = resolveDisplayUsage(success, T0, null, T0);
+      expect(r.lastGood?.at, String(queriedAt)).toBe(T0);
+    }
+  });
 });

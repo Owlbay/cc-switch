@@ -195,26 +195,55 @@ pub(crate) async fn fetch_agy_quota(
     }
 
     let quota = live().await?;
-    // 查询要七八秒：期间在别处换了号，这份结果就不知道是谁的，不记到任何账号上
-    if manager.current_account_id().await.as_deref() != current {
-        return Ok(AgyFetched {
-            // 指定了账号：这份实时结果不能归到它头上，改回它已保存的上次快照
-            quota: match account_id {
-                Some(account_id) => last_known(Some(account_id)),
-                None => AgyQuota::Live(quota),
+    let still_current = manager.current_account_id().await.as_deref() == current;
+    let settled = settle_live_quota(quota, account_id, current, still_current);
+    if let (Some(account_id), AgyQuota::Live(quota)) = (&settled.record_for, &settled.fetched.quota)
+    {
+        manager.record_quota(account_id, quota).await;
+    }
+    Ok(settled.fetched)
+}
+
+/// 实时查询出了结果之后怎么算，见 [`settle_live_quota`]。
+struct LiveSettled {
+    fetched: AgyFetched,
+    /// 查成功、且还是这个号登着：把这份额度记到它名下（落盘）
+    record_for: Option<String>,
+}
+
+/// 实时查到的这份结果归谁。`requested` 是指定要查的号，`current` 是查之前 agy 登着的号，
+/// `still_current` 是查完再读一次、登着的还是不是它。
+///
+/// 查询要七八秒：期间在别处换了号，这份结果就不知道是谁的——不记到任何账号上、不算哪个号
+/// 的实时结果；指定了账号的改回它上一次查到的，没指定的原样给（它就是「agy 现在的额度」）。
+fn settle_live_quota(
+    quota: SubscriptionQuota,
+    requested: Option<&str>,
+    current: Option<&str>,
+    still_current: bool,
+) -> LiveSettled {
+    if !still_current {
+        return LiveSettled {
+            fetched: AgyFetched {
+                quota: match requested {
+                    Some(requested) => AgyQuota::LastKnown {
+                        account_id: Some(requested.to_string()),
+                    },
+                    None => AgyQuota::Live(quota),
+                },
+                live_account: None,
             },
-            live_account: None,
-        });
+            record_for: None,
+        };
     }
-    if quota.success {
-        if let Some(account_id) = current {
-            manager.record_quota(account_id, &quota).await;
-        }
+    let record_for = current.filter(|_| quota.success).map(str::to_string);
+    LiveSettled {
+        fetched: AgyFetched {
+            quota: AgyQuota::Live(quota),
+            live_account: current.map(str::to_string),
+        },
+        record_for,
     }
-    Ok(AgyFetched {
-        quota: AgyQuota::Live(quota),
-        live_account: current.map(str::to_string),
-    })
 }
 
 /// Unix 终端里跑的登录命令：完整路径直呼刚探测到的 `agy`，没探测到时退回裸 `agy` 交给
@@ -374,6 +403,52 @@ fn launch_desktop_app(target: Option<&Path>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn live_quota(success: bool) -> SubscriptionQuota {
+        let mut quota = SubscriptionQuota::not_found(TOOL);
+        quota.success = success;
+        quota
+    }
+
+    /// 上游 `live_cache_uses_short_ttl_for_failures_and_skips_switched_results` 的第 3 步：
+    /// 查询期间切了号——不记到任何账号上、不算哪个号的实时结果，指定了账号的退回它上一次
+    /// 查到的。没切号时查成功的才记。
+    #[test]
+    fn live_result_is_not_recorded_when_the_login_changed_during_the_query() {
+        // 查询期间换了号，指定了账号：退回 alice 上一次查到的
+        let switched = settle_live_quota(live_quota(true), Some("alice"), Some("alice"), false);
+        assert_eq!(switched.record_for, None, "不记到任何账号上");
+        assert_eq!(switched.fetched.live_account, None, "不算谁的实时结果");
+        assert!(matches!(
+            &switched.fetched.quota,
+            AgyQuota::LastKnown { account_id } if account_id.as_deref() == Some("alice")
+        ));
+
+        // 查询期间换了号，没指定账号：结果原样给，但同样不记、不归到哪个号
+        let switched = settle_live_quota(live_quota(true), None, Some("alice"), false);
+        assert_eq!(switched.record_for, None);
+        assert_eq!(switched.fetched.live_account, None);
+        assert!(matches!(&switched.fetched.quota, AgyQuota::Live(quota) if quota.success));
+
+        // 还是这个号：查成功的记到它名下，两种问法都算它的实时结果
+        for requested in [Some("alice"), None] {
+            let settled = settle_live_quota(live_quota(true), requested, Some("alice"), true);
+            assert_eq!(settled.record_for.as_deref(), Some("alice"));
+            assert_eq!(settled.fetched.live_account.as_deref(), Some("alice"));
+            assert!(matches!(&settled.fetched.quota, AgyQuota::Live(quota) if quota.success));
+        }
+
+        // 没查到的不记（仍是这个号的实时结果）
+        let failed = settle_live_quota(live_quota(false), Some("alice"), Some("alice"), true);
+        assert_eq!(failed.record_for, None);
+        assert_eq!(failed.fetched.live_account.as_deref(), Some("alice"));
+        assert!(matches!(&failed.fetched.quota, AgyQuota::Live(quota) if !quota.success));
+
+        // 登着的号没收录：没有账号可记
+        let unknown = settle_live_quota(live_quota(true), None, None, true);
+        assert_eq!(unknown.record_for, None);
+        assert_eq!(unknown.fetched.live_account, None);
+    }
 
     #[test]
     fn login_command_escapes_special_chars() {

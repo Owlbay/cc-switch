@@ -8,10 +8,11 @@ use tauri::Manager;
 use super::copilot::CopilotQuota;
 use super::failure::{classify, QuotaFailureKind, QuotaFetchError};
 use super::key::{QuotaAccountService, QuotaSourceKey};
-use super::refresh::{is_agy, last_known, QuotaRequest};
+use super::refresh::{is_agy, last_known, QuotaRequest, FAILURE_MAX_AGE};
 use super::store::{QuotaRaw, QuotaStore};
 use crate::app_config::AppType;
 use crate::proxy::providers::copilot_auth::CopilotAuthError;
+use crate::services::agy_account::CurrentLogin;
 use crate::services::claude_account::AccountPlan;
 
 /// 取数处给出的一次结果。
@@ -53,8 +54,9 @@ pub(super) enum AgyLogin {
     NotRead,
     /// 钥匙串读不出来：不知道登着谁
     Unreadable,
-    /// 读到了：登着的号（没登录、登着的号没收录时为 `None`；不能切号的平台恒为 `None`）
-    Current(Option<String>),
+    /// 读到了：登着的号（没登录、登着的号没收录时为 `None`；不能切号的平台恒为 `None`），
+    /// 连同这份登录的记号——没收录的登录也靠它认得出「换了」
+    Current(CurrentLogin),
 }
 
 impl AgyLogin {
@@ -66,7 +68,7 @@ impl AgyLogin {
         let Some(accounts) = app.try_state::<crate::commands::AgyAccountState>() else {
             return Self::NotRead;
         };
-        match accounts.0.try_current_account_id().await {
+        match accounts.0.try_current_login().await {
             Ok(current) => Self::Current(current),
             Err(error) => {
                 log::warn!("[AgyAccount] 读取 agy 当前登录失败: {error}");
@@ -78,7 +80,7 @@ impl AgyLogin {
     /// 登着的号；没读、读不出来时为 `None`。
     fn account(&self) -> Option<&str> {
         match self {
-            Self::Current(current) => current.as_deref(),
+            Self::Current(current) => current.account_id.as_deref(),
             Self::NotRead | Self::Unreadable => None,
         }
     }
@@ -89,6 +91,7 @@ pub(super) fn forget_agy_client_login_owner() {
     if let Ok(mut owner) = AGY_CLIENT_LOGIN_OWNER.lock() {
         *owner = None;
     }
+    AGY_LIVE_FAILURES.clear();
 }
 
 /// 这次刷新写了客户端登录的键：记下那份额度是替哪个号查的。没写到那个键（按账号查、
@@ -140,9 +143,123 @@ fn drop_quota_of_previous_login(store: &QuotaStore, key: &QuotaSourceKey, login:
         .lock()
         .map(|owner| owner.clone())
         .unwrap_or_default();
-    if owner != *current {
+    if owner != current.account_id {
         store.invalidate(key);
     }
+}
+
+/// agy 实时查询（起 agy 问 `/usage`）最近一次没查到的结果，连同当时 agy 登着谁。
+///
+/// 一份登录只有这一个位置，不按键分：客户端登录的键和当前登录那个号的账号键问的是同一次
+/// `/usage`，其中一个刚超时，另一个（包括排在同一把锁后面的）在失败复用窗口里直接拿这次
+/// 的结果，不再起一次 agy（上游 #10232 的 `LAST_LIVE_QUERY`）。
+///
+/// 仓库里 Antigravity 键下记着的失败能不能复用也看它：只有它是替 agy 现在这份登录记的、
+/// 且还在窗口里才复用。登录一变（登录完成、收录、切号、登出）就对不上，下一次照常去查，
+/// 不把上一份登录的「请先登录」「超时」再给出去。
+pub(super) struct AgyLiveFailures(std::sync::Mutex<Option<AgyLiveFailure>>);
+
+struct AgyLiveFailure {
+    login: AgyLogin,
+    at: i64,
+    outcome: Result<QuotaRaw, QuotaFetchError>,
+}
+
+pub(super) static AGY_LIVE_FAILURES: AgyLiveFailures = AgyLiveFailures::new();
+
+impl AgyLiveFailures {
+    pub(super) const fn new() -> Self {
+        Self(std::sync::Mutex::new(None))
+    }
+
+    /// 替 `login` 这份登录记下、还在失败复用窗口里的那次结果。窗口是 `max_age` 和
+    /// [`FAILURE_MAX_AGE`] 里短的那个：手动刷新（`max_age` 为零）从不复用。
+    fn held(
+        &self,
+        login: &AgyLogin,
+        max_age: std::time::Duration,
+        now: i64,
+    ) -> Option<Result<QuotaRaw, QuotaFetchError>> {
+        if *login == AgyLogin::NotRead {
+            return None;
+        }
+        let slot = self.0.lock().ok()?;
+        let failure = slot.as_ref()?;
+        let age = now.saturating_sub(failure.at);
+        let window = max_age.min(FAILURE_MAX_AGE).as_millis();
+        (failure.login == *login && age >= 0 && (age as u128) < window)
+            .then(|| failure.outcome.clone())
+    }
+
+    /// 实时查询的结果出来了：没查到就记下，查到了就清掉；「这个号现在查不了」（查询期间
+    /// 换了号）不是这份登录的结果，不动。
+    fn record(&self, login: &AgyLogin, outcome: &Result<Fetched, QuotaFetchError>, now: i64) {
+        let failed = match outcome {
+            Err(error) => Some(Err(error.clone())),
+            Ok(fetched) => match classify(&fetched.raw) {
+                None => None,
+                Some(QuotaFailureKind::Unavailable) => return,
+                Some(_) => Some(Ok(fetched.raw.clone())),
+            },
+        };
+        if let Ok(mut slot) = self.0.lock() {
+            *slot = failed
+                .filter(|_| *login != AgyLogin::NotRead)
+                .map(|outcome| AgyLiveFailure {
+                    login: login.clone(),
+                    at: now,
+                    outcome,
+                });
+        }
+    }
+
+    fn clear(&self) {
+        if let Ok(mut slot) = self.0.lock() {
+            *slot = None;
+        }
+    }
+}
+
+fn now_millis() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// 这次请求按 agy 现在的登录来看：仓库里这个键下记着的失败，只有是替这份登录记的、还在
+/// 窗口里才复用（见 [`AgyLiveFailures`]）。不是 Antigravity 的请求原样返回。
+pub(super) fn scoped_to_agy_login(
+    request: &QuotaRequest,
+    failures: &AgyLiveFailures,
+    login: &AgyLogin,
+    max_age: std::time::Duration,
+) -> QuotaRequest {
+    if *login == AgyLogin::NotRead {
+        return request.clone();
+    }
+    let reusable = failures.held(login, max_age, now_millis()).is_some();
+    request.clone().cached_failures_stale(!reusable)
+}
+
+/// 起 agy 的那一次取数：这份登录刚有一次没查到、还在窗口里，就给那次的结果，不起 agy；
+/// 否则真的去查，并把结果记进 `failures`。
+pub(super) async fn fetch_agy_live<F, Fut>(
+    failures: &AgyLiveFailures,
+    login: &AgyLogin,
+    max_age: std::time::Duration,
+    fetch: F,
+) -> Result<Fetched, QuotaFetchError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<Fetched, QuotaFetchError>>,
+{
+    if let Some(outcome) = failures.held(login, max_age, now_millis()) {
+        return outcome.map(|raw| Fetched {
+            agy_live_account: login.account().map(str::to_string),
+            ..Fetched::from(raw)
+        });
+    }
+    let outcome = fetch().await;
+    failures.record(login, &outcome, now_millis());
+    outcome
 }
 
 /// 这个键的查询要不要排队。只有慢查询串行（Claude 账号的锁在它自己的取数函数里），
@@ -542,8 +659,291 @@ mod tests {
         AGY_CLIENT_LOGIN_OWNER.lock().unwrap().clone()
     }
 
+    /// agy 登着一个已收录的号（`None`：没登录）。
     fn logged_in(account: Option<&str>) -> AgyLogin {
-        AgyLogin::Current(account.map(str::to_string))
+        AgyLogin::Current(CurrentLogin {
+            account_id: account.map(str::to_string),
+            mark: account.map(|account| account.len() as u64 + 1),
+        })
+    }
+
+    /// agy 登着一个没收录的号：账号是 `None`，只有记号认得出它。
+    fn uncollected_login(mark: u64) -> AgyLogin {
+        AgyLogin::Current(CurrentLogin {
+            account_id: None,
+            mark: Some(mark),
+        })
+    }
+
+    /// 和刷新入口对 Antigravity 键做的一样：先按现在的登录看失败能不能复用，再排队、取数。
+    /// `calls` 数的是真的起了几次 agy。
+    #[allow(clippy::too_many_arguments)]
+    async fn agy_refresh(
+        store: &QuotaStore,
+        failures: &AgyLiveFailures,
+        gate: &tokio::sync::Mutex<()>,
+        login: &AgyLogin,
+        key: &QuotaSourceKey,
+        trigger: QuotaTrigger,
+        calls: &std::sync::atomic::AtomicUsize,
+        result: Result<SubscriptionQuota, QuotaFetchError>,
+    ) -> Result<crate::services::quota::refresh::Refreshed, QuotaFetchError> {
+        let max_age = crate::services::quota::refresh::interactive_max_age(key, trigger);
+        let request =
+            scoped_to_agy_login(&QuotaRequest::new(key.clone()), failures, login, max_age);
+        refresh_with(store, false, &request, max_age, trigger, Some(gate), || {
+            fetch_agy_live(failures, login, max_age, || async {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::task::yield_now().await;
+                result.map(Fetched::from)
+            })
+        })
+        .await
+    }
+
+    fn sign_in_first() -> SubscriptionQuota {
+        SubscriptionQuota::error(
+            "agy",
+            CredentialStatus::Expired,
+            "Sign in with Antigravity before checking quota.".to_string(),
+        )
+    }
+
+    /// 没绑号的 Antigravity 官方卡、钥匙串是空的：自动查询记下「请先登录」。20 秒内登录
+    /// 完成（收录了、或登了个没收录的号）再问，不能把那次失败再给出去——它是替上一份登录
+    /// （没登录）记的。登录没变时照常复用，不反复起 agy。
+    #[tokio::test]
+    async fn a_failure_recorded_before_signing_in_is_not_served_after_the_login_changed() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let client_login = QuotaSourceKey::client_login(AppType::Agy);
+        for signed_in in [logged_in(Some("bob")), uncollected_login(7)] {
+            let store = QuotaStore::new();
+            let failures = AgyLiveFailures::new();
+            let gate = tokio::sync::Mutex::new(());
+            let calls = AtomicUsize::new(0);
+            let signed_out = logged_in(None);
+            let ask = |login, result| {
+                let (store, failures, gate, calls) = (&store, &failures, &gate, &calls);
+                let key = &client_login;
+                async move {
+                    agy_refresh(
+                        store,
+                        failures,
+                        gate,
+                        login,
+                        key,
+                        QuotaTrigger::Auto,
+                        calls,
+                        result,
+                    )
+                    .await
+                    .unwrap()
+                }
+            };
+
+            let first = ask(&signed_out, Ok(sign_in_first())).await;
+            assert_eq!(
+                classify(&first.raw),
+                Some(QuotaFailureKind::LoginExpired),
+                "{signed_in:?}"
+            );
+            // 还没登录：20 秒内再问，复用，不起 agy
+            let again = ask(&signed_out, Ok(good("pro"))).await;
+            assert!(!again.fetched && !again.raw.success(), "{signed_in:?}");
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "{signed_in:?}");
+
+            // 登录完成：立刻真的去查
+            let after = ask(&signed_in, Ok(good("pro"))).await;
+            assert!(after.fetched, "{signed_in:?}");
+            assert_eq!(plan_of(&after.raw), Some("pro"), "{signed_in:?}");
+            assert_eq!(calls.load(Ordering::SeqCst), 2, "{signed_in:?}");
+        }
+    }
+
+    /// 换了号、登出同样让记着的失败失效；按账号键记下的失败也一样——那个号不再是当前登录
+    /// 之后，不把它当时的失败再给出去。登录读不出来时不知道换没换，照常复用。
+    #[tokio::test]
+    async fn cached_agy_failures_are_reused_only_for_the_login_they_were_recorded_for() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let alice_key = QuotaSourceKey::account(QuotaAccountService::Agy, "alice");
+        let store = QuotaStore::new();
+        let failures = AgyLiveFailures::new();
+        let gate = tokio::sync::Mutex::new(());
+        let calls = AtomicUsize::new(0);
+        let timeout = || {
+            Err(QuotaFetchError::transient(
+                "Antigravity quota query timed out",
+            ))
+        };
+        let ask = |login, result| {
+            let (store, failures, gate, calls, key) =
+                (&store, &failures, &gate, &calls, &alice_key);
+            async move {
+                agy_refresh(
+                    store,
+                    failures,
+                    gate,
+                    login,
+                    key,
+                    QuotaTrigger::Auto,
+                    calls,
+                    result,
+                )
+                .await
+            }
+        };
+        let alice = logged_in(Some("alice"));
+
+        assert!(ask(&alice, timeout()).await.is_err());
+        // 同一份登录：复用
+        let reused = ask(&alice, Ok(good("pro"))).await.unwrap();
+        assert!(!reused.fetched);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // 钥匙串这次读不出来：不知道换没换，不当成换了……
+        let unreadable = ask(&AgyLogin::Unreadable, timeout()).await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "记录是替 alice 记的，对不上"
+        );
+        assert!(unreadable.is_err());
+        // ……之后一直读不出来时，照样只挡 20 秒，不每次都起 agy
+        let still = ask(&AgyLogin::Unreadable, Ok(good("pro"))).await.unwrap();
+        assert!(!still.fetched);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // 又读得出来了：最近那次失败是替「读不出来」记的，alice 重新查
+        let back = ask(&alice, Ok(good("pro"))).await.unwrap();
+        assert!(back.fetched);
+        assert_eq!(plan_of(&back.raw), Some("pro"));
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    /// 客户端登录的键和当前登录那个号的账号键问的是同一次 `/usage`：一个超时了，另一个
+    /// （排在同一把锁后面的也算）在 20 秒内拿到同一个超时，agy 只起一次（上游 #10232）。
+    /// 手动刷新不吃这份记录；换了登录也不吃。
+    #[tokio::test]
+    async fn keys_of_the_same_login_share_one_failed_live_query() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let client_login = QuotaSourceKey::client_login(AppType::Agy);
+        let alice_key = QuotaSourceKey::account(QuotaAccountService::Agy, "alice");
+        let store = QuotaStore::new();
+        let failures = AgyLiveFailures::new();
+        let gate = tokio::sync::Mutex::new(());
+        let calls = AtomicUsize::new(0);
+        let alice = logged_in(Some("alice"));
+        let message = "Antigravity quota query timed out";
+        let ask = |login, key, trigger, result| {
+            let (store, failures, gate, calls) = (&store, &failures, &gate, &calls);
+            async move { agy_refresh(store, failures, gate, login, key, trigger, calls, result).await }
+        };
+        let timeout = || Err(QuotaFetchError::transient(message));
+
+        // 两个键同时来，agy 卡住直到超时：只起一次，两边都拿到这次超时
+        let (first, second) = tokio::join!(
+            ask(&alice, &client_login, QuotaTrigger::Auto, timeout()),
+            ask(&alice, &alice_key, QuotaTrigger::Auto, Ok(good("pro"))),
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "agy 只起一次");
+        assert_eq!(first.unwrap_err().message, message);
+        assert_eq!(second.unwrap_err().message, message);
+        // 各自的键下都记了这次尝试，托盘读哪个键都知道刚查过、没查到
+        for key in [&client_login, &alice_key] {
+            assert_eq!(
+                store.get(key).and_then(|entry| entry.failure()),
+                Some(QuotaFailureKind::Transient),
+                "{key:?}"
+            );
+        }
+
+        // 之后 20 秒内再问哪个键都不起 agy
+        for key in [&client_login, &alice_key] {
+            let reused = ask(&alice, key, QuotaTrigger::Auto, Ok(good("pro"))).await;
+            assert!(!reused.unwrap().fetched, "{key:?}");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // 确定性的失败同样共用：它说的是这份登录，两个键指的是同一份
+        let store = QuotaStore::new();
+        let failures = AgyLiveFailures::new();
+        let ask = |login, key, trigger, result| {
+            let (store, failures, gate, calls) = (&store, &failures, &gate, &calls);
+            async move { agy_refresh(store, failures, gate, login, key, trigger, calls, result).await }
+        };
+        let before = calls.load(Ordering::SeqCst);
+        ask(
+            &alice,
+            &client_login,
+            QuotaTrigger::Auto,
+            Ok(sign_in_first()),
+        )
+        .await
+        .unwrap();
+        let shared = ask(&alice, &alice_key, QuotaTrigger::Auto, Ok(good("pro")))
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), before + 1);
+        assert_eq!(classify(&shared.raw), Some(QuotaFailureKind::LoginExpired));
+
+        // 换了登录：bob 的账号键不吃 alice 那份登录的失败
+        let bob_key = QuotaSourceKey::account(QuotaAccountService::Agy, "bob");
+        let bob = logged_in(Some("bob"));
+        let other = ask(&bob, &bob_key, QuotaTrigger::Auto, Ok(good("bob")))
+            .await
+            .unwrap();
+        assert_eq!(plan_of(&other.raw), Some("bob"));
+        assert_eq!(calls.load(Ordering::SeqCst), before + 2);
+
+        // 手动刷新绕过这份记录（仍然排队）；查到了就清掉记录，另一个键下一次也真的去查
+        ask(&bob, &client_login, QuotaTrigger::Auto, timeout())
+            .await
+            .unwrap_err();
+        let recorded = calls.load(Ordering::SeqCst);
+        let manual = ask(&bob, &bob_key, QuotaTrigger::Manual, Ok(good("fresh")))
+            .await
+            .unwrap();
+        assert!(manual.fetched);
+        assert_eq!(plan_of(&manual.raw), Some("fresh"));
+        assert_eq!(calls.load(Ordering::SeqCst), recorded + 1);
+        let after = ask(&bob, &client_login, QuotaTrigger::Auto, Ok(good("fresh")))
+            .await
+            .unwrap();
+        assert!(
+            after.fetched,
+            "失败记录已清，客户端登录键下那次超时不再复用"
+        );
+    }
+
+    /// 那份记录只在失败复用窗口（20 秒）里有效，窗口再长也一样；「这个号现在查不了」不算
+    /// 这份登录的失败，不记。
+    #[test]
+    fn live_failure_record_expires_with_the_failure_window() {
+        let failures = AgyLiveFailures::new();
+        let alice = logged_in(Some("alice"));
+        let five_minutes = Duration::from_secs(300);
+        let timeout: Result<Fetched, QuotaFetchError> =
+            Err(QuotaFetchError::transient("timed out"));
+        failures.record(&alice, &timeout, 0);
+        assert!(failures.held(&alice, five_minutes, 19_999).is_some());
+        assert!(failures.held(&alice, five_minutes, 20_000).is_none());
+        assert!(failures
+            .held(&alice, Duration::from_secs(10), 10_000)
+            .is_none());
+        assert!(
+            failures.held(&alice, Duration::ZERO, 0).is_none(),
+            "手动刷新"
+        );
+        assert!(failures
+            .held(&logged_in(Some("bob")), five_minutes, 0)
+            .is_none());
+        assert!(failures.held(&AgyLogin::NotRead, five_minutes, 0).is_none());
+
+        // 查询期间换了号给的「查不了」：原来的记录不动
+        failures.record(&alice, &Ok(Fetched::from(good("last").unavailable())), 5);
+        assert!(failures.held(&alice, five_minutes, 6).is_some());
+        // 查到了：清掉
+        failures.record(&alice, &Ok(Fetched::from(good("pro"))), 7);
+        assert!(failures.held(&alice, five_minutes, 8).is_none());
     }
 
     /// agy 换了登录：客户端登录键下那份上一个号的额度清掉；还是同一个号、查的是别的键、
@@ -592,8 +992,11 @@ mod tests {
         }
     }
 
-    /// 条目里是失败占位（不是谁的额度）时不清：清了就丢掉「刚查过、没查到」的记录，agy
-    /// 一直超时的时候失败节流失效，每次悬停都再起一次 agy。「给的是上次查到的」同样不清。
+    /// 条目里是失败占位（不是谁的额度）时不清：条目留着，托盘、诊断照常读到「刚查过、
+    /// 没查到」；「给的是上次查到的」同样不清。留着不等于还拿来复用：复不复用看那次失败
+    /// 是不是替 agy 现在这份登录记的（[`AgyLiveFailures`]，见
+    /// `a_failure_recorded_before_signing_in_is_not_served_after_the_login_changed`）——
+    /// 登录没变时 agy 一直超时仍然只挡 20 秒一次，登录变了下一次就重查。
     #[test]
     fn failure_placeholders_survive_a_login_change() {
         let _serial = owner_tests();

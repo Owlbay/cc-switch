@@ -16,6 +16,7 @@ import { AccountQuota } from "@/components/settings/auth/AccountQuota";
 import type { QuotaAccountService, QuotaDisplay } from "@/lib/api/subscription";
 import { invalidateManagedAuthQuotaCaches } from "@/lib/query/subscription";
 import type { AppId } from "@/lib/api/types";
+import type { ManagedAuthProvider } from "@/lib/api/auth";
 import backend from "../config/backendConstants.json";
 import { server } from "../msw/server";
 import { quotaSource } from "../utils/quotaSource";
@@ -456,33 +457,80 @@ describe("quota registry", () => {
   });
 
   // 授权中心移除账号、登出、换默认账号后清的额度缓存（`invalidateManagedAuthQuotaCaches`）
-  // 按键前缀找：和登记表里各服务声明的键对不上时，这些操作之后界面还留着旧账号的额度
-  it.each([
-    ["codex_oauth", "codex"],
-    ["github_copilot", "copilot"],
-    ["xai_oauth", "xai"],
-    ["claude_official", "claude"],
-    ["codebuddy_oauth", "codebuddy"],
-    ["agy_oauth", "agy"],
-  ] as const)(
+  // 里写着各服务的键前缀，和登记表里的 `keyPrefix` 是两份。这张表把两边对上：每个账号服务
+  // 都要在这里表态（后端加了账号服务而这里没写，typecheck 和下面第一条都过不了），写了
+  // 授权中心服务名的，它登记的键必须真的被那个函数清掉。
+  const AUTH_PROVIDER_OF = {
+    codex: "codex_oauth",
+    claude: "claude_official",
+    xai: "xai_oauth",
+    agy: "agy_oauth",
+    copilot: "github_copilot",
+    codebuddy: "codebuddy_oauth",
+    // 那个函数不管这两家（和上游一致）：Kimi 的账号有自己的删除命令，不经授权中心的
+    // 通用移除 / 登出；`workbuddy_account` 不在它的分支里
+    kimi: null,
+    workbuddy: null,
+  } as const satisfies Record<QuotaAccountService, ManagedAuthProvider | null>;
+
+  it("says for every account service whether auth-center changes clear its quota cache", () => {
+    expect(Object.keys(AUTH_PROVIDER_OF).sort()).toEqual(
+      [...backend.quotaEnums.accountServices].sort(),
+    );
+    // 跟默认账号走的服务一定归授权中心管，而且就是登记表里写的那个服务名
+    for (const service of backend.quotaEnums
+      .accountServices as QuotaAccountService[]) {
+      const { defaultAccountOf } = accountQuotaRegistration(service)!.account;
+      if (defaultAccountOf) {
+        expect(AUTH_PROVIDER_OF[service], service).toBe(defaultAccountOf);
+      }
+    }
+  });
+
+  it.each(
+    (
+      Object.entries(AUTH_PROVIDER_OF) as [
+        QuotaAccountService,
+        ManagedAuthProvider | null,
+      ][]
+    ).filter(
+      (entry): entry is [QuotaAccountService, ManagedAuthProvider] =>
+        entry[1] !== null,
+    ),
+  )(
     "clears %s account quota caches under the registered key",
-    async (authProvider, service) => {
+    async (service, authProvider) => {
       const account = accountQuotaRegistration(service)!.account;
-      const key = [
+      const keyOf = (accountId: string) => [
         ...account.keyPrefix,
-        "acc",
+        accountId,
         ...(account.keySuffix?.("zh") ?? []),
       ];
       for (const options of [{ accountId: "acc" }, { allAccounts: true }]) {
         const client = createTestQueryClient();
-        client.setQueryData(key, subscriptionQuota);
+        client.setQueryData(keyOf("acc"), subscriptionQuota);
         await invalidateManagedAuthQuotaCaches(client, authProvider, options);
         expect(
-          client.getQueryData(key),
+          client.getQueryData(keyOf("acc")),
           JSON.stringify(options),
         ).toBeUndefined();
         client.clear();
       }
+      // 只清指定的号，别的号留着
+      const client = createTestQueryClient();
+      client.setQueryData(keyOf("acc"), subscriptionQuota);
+      client.setQueryData(keyOf("other"), subscriptionQuota);
+      await invalidateManagedAuthQuotaCaches(client, authProvider, {
+        accountId: "acc",
+      });
+      expect(client.getQueryData(keyOf("other"))).toBeDefined();
+      // 没绑账号的卡用 "default" 当账号 id：换默认账号（不带参数）也要清掉那一条
+      if (account.defaultAccountOf) {
+        client.setQueryData(keyOf("default"), subscriptionQuota);
+        await invalidateManagedAuthQuotaCaches(client, authProvider);
+        expect(client.getQueryData(keyOf("default"))).toBeUndefined();
+      }
+      client.clear();
     },
   );
 });

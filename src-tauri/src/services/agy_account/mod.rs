@@ -252,6 +252,16 @@ impl LiveLogin {
     }
 }
 
+/// agy 现在的登录，见 [`AgyAccountManager::try_current_login`]。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CurrentLogin {
+    /// 登着的已收录账号；没登录、没收录、认不出时为 `None`
+    pub account_id: Option<String>,
+    /// 钥匙串里那份登录的记号（进程内的哈希，不落盘、不外传）：同一份登录记号不变，没登录
+    /// 为 `None`。只用来比较两次读到的是不是同一份登录
+    pub mark: Option<u64>,
+}
+
 pub struct AgyAccountManager {
     data_dir: PathBuf,
     login: Arc<dyn AgyLoginStore>,
@@ -980,11 +990,23 @@ impl AgyAccountManager {
     /// 同 [`Self::current_account_id`]，但钥匙串读不出来时报错，不当成「没登录」：
     /// 调用方要分清「换了号」和「这次没读到」。
     pub async fn try_current_account_id(&self) -> Result<Option<String>, AppError> {
+        Ok(self.try_current_login().await?.account_id)
+    }
+
+    /// agy 现在的登录：登着的已收录账号，外加一个只用来比较「登录换没换」的记号。
+    /// 没收录的登录 `account_id` 也是 `None`，靠记号才分得清「没登录」和「登了个没收录的号」。
+    pub async fn try_current_login(&self) -> Result<CurrentLogin, AppError> {
         if !keychain::supported() {
-            return Ok(None);
+            return Ok(CurrentLogin::default());
         }
         let mut store = self.store.lock().await;
         let live = self.read_live(&store, false).await?;
+        let mark = live.fingerprint().map(|fingerprint| {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            fingerprint.hash(&mut hasher);
+            hasher.finish()
+        });
         let (id, changed) = absorb(&mut store, live, false, false);
         if changed {
             if let Err(error) = self.persist(&store) {
@@ -992,7 +1014,10 @@ impl AgyAccountManager {
             }
         }
         remember(&store, Some(id.clone()));
-        Ok(id)
+        Ok(CurrentLogin {
+            account_id: id,
+            mark,
+        })
     }
 
     /// 记下 agy 登着这个号时查到的额度（落盘，重启后还在）。只有取数成功的那一处调。

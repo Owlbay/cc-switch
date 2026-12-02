@@ -120,6 +120,8 @@ export interface UsageLikeResult {
   error?: string | null;
   /** 没查到的原因类别，由后端取数处给出 */
   failureKind?: QuotaFailureKind | null;
+  /** 这份结果是什么时候向服务方查到的（ms）；脚本结果没有 */
+  queriedAt?: number | null;
 }
 
 /** 最近一次成功的结果快照（keep-last-good 用）。 */
@@ -175,6 +177,26 @@ export interface ResolveDisplayUsageOptions {
   keepMs?: number;
 }
 
+/**
+ * 一份成功结果真正查到的时刻：keep-last-good 的窗口锚在这里。
+ *
+ * 结果到达界面的时刻（`dataUpdatedAt`）不一定是它查到的时刻：后端在失败复用窗口里不重查，
+ * 会把仓库里上一次成功的结果原样再给一遍（`queriedAt` 还是当时的）。按到达时刻算的话，每
+ * 来一次这样的结果窗口就往后挪一次，旧数字能在后端的窗口过了之后再多留一个窗口。结果自己
+ * 带着查到的时刻就用它；没带的（脚本结果）仍按到达时刻。
+ */
+function succeededAt(
+  raw: UsageLikeResult,
+  dataUpdatedAt: number,
+  now: number,
+): number {
+  const arrivedAt = dataUpdatedAt || now;
+  const { queriedAt } = raw;
+  return typeof queriedAt === "number" && queriedAt > 0
+    ? Math.min(queriedAt, arrivedAt)
+    : arrivedAt;
+}
+
 export function resolveDisplayUsage<T extends UsageLikeResult>(
   raw: T | undefined,
   dataUpdatedAt: number,
@@ -190,9 +212,9 @@ export function resolveDisplayUsage<T extends UsageLikeResult>(
 
   if (rejected && raw?.success) {
     // reject 时看到的"成功"是 react-query 保留的旧值。用它补种 lastGood——锚定
-    // 上次真实成功时刻（dataUpdatedAt），且从 query 缓存派生，组件重挂丢失 ref
+    // 上次真实成功时刻（结果自带的 queriedAt，没有就用 dataUpdatedAt），且从 query 缓存派生，组件重挂丢失 ref
     // 后窗口判定依然成立。
-    const lastGood = { data: raw, at: dataUpdatedAt || now };
+    const lastGood = { data: raw, at: succeededAt(raw, dataUpdatedAt, now) };
     if (now - lastGood.at < keepMs) {
       return { data: raw, lastQueriedAt: lastGood.at, lastGood };
     }
@@ -204,8 +226,8 @@ export function resolveDisplayUsage<T extends UsageLikeResult>(
 
   let lastGood = prevLastGood;
   if (raw?.success) {
-    // 成功：刷新快照
-    lastGood = { data: raw, at: dataUpdatedAt || now };
+    // 成功：刷新快照（锚在它真正查到的时刻，见 succeededAt）
+    lastGood = { data: raw, at: succeededAt(raw, dataUpdatedAt, now) };
   } else if (raw && !isTransientFailure(raw)) {
     // 确定性失败（鉴权/空 key/未知供应商/4xx 等）：旧成功快照已不可信，丢弃它，
     // 避免后续一次网络抖动把"配置/鉴权已失效"的旧额度重新复活。

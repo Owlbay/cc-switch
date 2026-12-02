@@ -17,8 +17,9 @@ use tauri::{Emitter, Manager};
 
 use super::failure::{classify, QuotaFailureKind, QuotaFetchError};
 use super::fetch::{
-    drop_agy_quota_of_previous_login, fetch, load_persisted, missing_state, normalized,
-    note_agy_client_login_owner, restamp_reused_workbuddy, serial_gate, AgyLogin, Fetched,
+    drop_agy_quota_of_previous_login, fetch, fetch_agy_live, load_persisted, missing_state,
+    normalized, note_agy_client_login_owner, restamp_reused_workbuddy, scoped_to_agy_login,
+    serial_gate, AgyLogin, Fetched, AGY_LIVE_FAILURES,
 };
 use super::key::{QuotaAccountService, QuotaSourceKey};
 use super::source::QuotaSource;
@@ -38,7 +39,7 @@ const AGY_TRAY_MAX_AGE: Duration = Duration::from_secs(5 * 60);
 /// CodeBuddy、WorkBuddy 账号查过之后这么久内直接用上一次的结果（手动刷新除外）。
 const BUDDY_MAX_AGE: Duration = Duration::from_secs(5 * 60);
 /// 没查到的结果最多复用这么久：挡住并发和悬停反复触发，又不至于把失败卡太久。
-const FAILURE_MAX_AGE: Duration = Duration::from_secs(20);
+pub(super) const FAILURE_MAX_AGE: Duration = Duration::from_secs(20);
 
 /// 一次刷新是谁发起的。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -67,6 +68,9 @@ pub struct QuotaRequest {
     failures_wait_max_age: bool,
     /// 替一张卡查时它解析好的额度来源：脚本查询路径按它决定官方模板查哪个账号
     source: Option<QuotaSource>,
+    /// 仓库里这个键下记着的失败不拿来复用（Antigravity：那次失败不是替 agy 现在这份登录
+    /// 记的，见 `fetch::AgyLiveFailures`）
+    cached_failures_stale: bool,
 }
 
 impl QuotaRequest {
@@ -80,6 +84,7 @@ impl QuotaRequest {
             official,
             failures_wait_max_age: false,
             source: None,
+            cached_failures_stale: false,
         }
     }
 
@@ -114,6 +119,12 @@ impl QuotaRequest {
     /// 自己的间隔，一直失败的卡不会每次弹出面板都再查一遍。
     pub fn failures_wait_max_age(mut self) -> Self {
         self.failures_wait_max_age = true;
+        self
+    }
+
+    /// 仓库里这个键下记着的失败这次不复用（成功的快照照常按 `max_age`）。
+    pub(super) fn cached_failures_stale(mut self, stale: bool) -> Self {
+        self.cached_failures_stale = stale;
         self
     }
 
@@ -314,7 +325,8 @@ fn reusable(
     let fresh = || {
         store
             .with_entry(key, |entry| {
-                is_fresh(entry, max_age, request.failures_wait_max_age, now_millis())
+                !(request.cached_failures_stale && entry.failure().is_some())
+                    && is_fresh(entry, max_age, request.failures_wait_max_age, now_millis())
             })
             .unwrap_or(false)
     };
@@ -473,11 +485,15 @@ async fn refresh_request(
     // agy 的登录一次刷新只读一次钥匙串，清旧号的额度、排队、取数都用这一次读到的
     let agy_login = AgyLogin::read(app, &request.key).await;
     drop_agy_quota_of_previous_login(&state.quota_store, &request.key, &agy_login);
+    // 没查到的记录只在还是同一份登录时复用：登录刚完成、换了号，下一次就真的去查
+    let request = &scoped_to_agy_login(request, &AGY_LIVE_FAILURES, &agy_login, max_age);
     if let Some(existing) = reusable(&state.quota_store, manual_only, request, max_age, trigger) {
         log_decision(request, trigger, "reused");
         return Ok(existing);
     }
     let gate = serial_gate(app, &request.key, &agy_login).await;
+    // 要起 agy 的查询：同一份登录刚超时 / 没查到时，另一个键（和排在锁后面的）用那次的结果
+    let agy_live = gate.is_some() && is_agy(&request.key);
     let outcome = refresh_with(
         &state.quota_store,
         manual_only,
@@ -485,7 +501,14 @@ async fn refresh_request(
         max_age,
         trigger,
         gate,
-        || fetch(app, request, &agy_login),
+        || async {
+            if agy_live {
+                let live = || fetch(app, request, &agy_login);
+                fetch_agy_live(&AGY_LIVE_FAILURES, &agy_login, max_age, live).await
+            } else {
+                fetch(app, request, &agy_login).await
+            }
+        },
     )
     .await;
     match &outcome {
@@ -1483,7 +1506,10 @@ mod tests {
         );
     }
 
-    /// 同一份结果属于几个键（agy 当前登录）：查到了都写；没查到只记在被查的那个键上。
+    /// 同一份结果属于几个键（agy 当前登录）：查到了都写；没查到只记在被查的那个键上——
+    /// 仓库不替没被问到的键记失败（它下面可能还留着可信的数据）。另一个键在失败复用窗口
+    /// 里被问到时不会再起一次 agy：那由 `fetch::AgyLiveFailures` 按登录共用，见
+    /// `fetch::tests::keys_of_the_same_login_share_one_failed_live_query`。
     #[tokio::test]
     async fn sibling_keys_get_the_result_only_when_it_succeeded() {
         let requested = QuotaSourceKey::client_login(AppType::Agy);

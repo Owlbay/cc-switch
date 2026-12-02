@@ -3809,3 +3809,66 @@ fn panel_quota_serializes_shows_used_only_when_enabled() {
     assert_eq!(used_json["showsUsed"], serde_json::json!(true));
     assert_eq!(used_json["lines"][0]["shortLabel"], "5h");
 }
+
+/// CodeBuddy / WorkBuddy 的额度托盘不画：查到了不画，没查到（瞬时失败、确定性失败）也不写
+/// 「额度查询失败」——不然这两个应用的行上只会出现失败、永远不出现额度。
+#[test]
+fn codebuddy_and_workbuddy_quota_is_never_written_in_the_tray_even_when_it_failed() {
+    use crate::services::quota::QuotaFetchError;
+    use crate::services::workbuddy_account::WorkBuddyQuota;
+
+    let texts = zh();
+    for service in [
+        QuotaAccountService::Codebuddy,
+        QuotaAccountService::Workbuddy,
+    ] {
+        let key = account_key(service, "acct");
+        for error in [
+            QuotaFetchError::transient("timed out"),
+            QuotaFetchError::config("boom"),
+            QuotaFetchError::login_expired("expired"),
+        ] {
+            let store = QuotaStore::new();
+            store.seed_fetch_error(key.clone(), &error);
+            let presentation = quota::view_for_key(&store, &key).expect("entry");
+            assert_eq!(
+                presentation.status,
+                QuotaViewStatus::Failed,
+                "{service:?} {error:?}：展示模型照常说失败"
+            );
+            assert_eq!(
+                cached_usage_view(&store, &texts, Some(&key)),
+                None,
+                "{service:?} {error:?}"
+            );
+        }
+    }
+
+    // 查到了同样不画
+    let store = QuotaStore::new();
+    let key = account_key(QuotaAccountService::Workbuddy, "acct");
+    store.seed(
+        key.clone(),
+        WorkBuddyQuota {
+            snapshot: Some(
+                serde_json::from_value(serde_json::json!({
+                    "total": 10.0, "remaining": 4.0, "used": 6.0, "queriedAt": 1
+                }))
+                .expect("snapshot fixture"),
+            ),
+            current: true,
+            unavailable: None,
+            error: None,
+        },
+    );
+    assert_eq!(cached_usage_view(&store, &texts, Some(&key)), None);
+
+    // 别的形状的瞬时失败照旧按失败写
+    let store = QuotaStore::new();
+    let key = account_key(QuotaAccountService::Codex, "acct");
+    store.seed_error(key.clone(), "timed out");
+    assert_eq!(
+        cached_usage_view(&store, &texts, Some(&key)),
+        Some(QuotaView::Failed(QuotaFailure::Other))
+    );
+}
