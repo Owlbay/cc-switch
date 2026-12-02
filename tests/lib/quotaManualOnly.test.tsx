@@ -15,11 +15,12 @@ import {
   invalidateManagedAuthQuotaCaches,
   useClaudeAccountQuota,
   useCodebuddyAccountQuota,
-  useCodexOauthQuota,
+  useCodexOauthQuotaByAccountId,
 } from "@/lib/query/subscription";
+import { refreshQuotaManually } from "@/lib/query/quotaPolicy";
 import { useQuotaPlan } from "@/lib/query/accountPlans";
 import { useWorkBuddyAccountQuota } from "@/components/providers/workbuddyQuota";
-import { SubscriptionQuotaView } from "@/components/SubscriptionQuotaFooter";
+import { SubscriptionQuotaView } from "../utils/SubscriptionQuotaView";
 import { AutoQuotaToggle } from "@/components/settings/auth/AutoQuotaToggle";
 import { RefreshAllQuotaButton } from "@/components/settings/auth/RefreshAllQuotaButton";
 import zh from "@/i18n/locales/zh.json";
@@ -170,6 +171,107 @@ describe("manual-only official quota (#8990)", () => {
     expect(mocks.getClaudeAccountQuota).toHaveBeenCalledTimes(1);
   });
 
+  it("marks only the refreshed query as manual while its refresh is in flight", async () => {
+    mocks.getSettings.mockResolvedValue({});
+    let release: () => void = () => {};
+    let hold = false;
+    mocks.getClaudeAccountQuota.mockImplementation((accountId: string) =>
+      accountId === "slow" && hold
+        ? new Promise((resolve) => {
+            release = () => resolve(quota);
+          })
+        : Promise.resolve(quota),
+    );
+    const client = newClient();
+    const wrapper = wrapperFor(client);
+    const slow = renderHook(() => useClaudeAccountQuota("slow"), { wrapper });
+    await waitFor(() => expect(slow.result.current.isSuccess).toBe(true));
+    expect(mocks.getClaudeAccountQuota).toHaveBeenLastCalledWith(
+      "slow",
+      "auto",
+    );
+
+    // 用户点了这一行的刷新，请求还没回来
+    hold = true;
+    let refreshing: Promise<unknown> = Promise.resolve();
+    act(() => {
+      refreshing = slow.result.current.refetch();
+    });
+    await waitFor(() =>
+      expect(mocks.getClaudeAccountQuota).toHaveBeenLastCalledWith(
+        "slow",
+        "manual",
+      ),
+    );
+
+    // 这期间另一行自己发起的查询不是用户点的
+    const other = renderHook(() => useClaudeAccountQuota("other"), { wrapper });
+    await waitFor(() => expect(other.result.current.isSuccess).toBe(true));
+    expect(mocks.getClaudeAccountQuota).toHaveBeenLastCalledWith(
+      "other",
+      "auto",
+    );
+
+    await act(async () => {
+      release();
+      await refreshing;
+    });
+    // 刷新结束后，这一行自己再发的请求也回到 auto
+    hold = false;
+    await act(async () => {
+      await client.refetchQueries({
+        queryKey: ["claude_official", "quota", "slow"],
+      });
+    });
+    expect(mocks.getClaudeAccountQuota).toHaveBeenLastCalledWith(
+      "slow",
+      "auto",
+    );
+  });
+
+  it("clears the manual mark when the refresh throws or is cancelled", async () => {
+    mocks.getSettings.mockResolvedValue({});
+    const client = newClient();
+    const queryKey = ["claude_official", "quota", "acc"];
+    const { result } = renderHook(() => useClaudeAccountQuota("acc"), {
+      wrapper: wrapperFor(client),
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    await expect(
+      refreshQuotaManually([queryKey], () => Promise.reject(new Error("boom"))),
+    ).rejects.toThrow("boom");
+    // 请求发出去之后被取消（卸载、再次刷新）
+    await refreshQuotaManually([queryKey], async () => {
+      const fetching = client.refetchQueries({ queryKey });
+      await client.cancelQueries({ queryKey });
+      await fetching;
+    });
+    // 同一个键同时被两处刷新：先结束的那个不把另一个的标记带走
+    let releaseOuter: () => void = () => {};
+    const outer = refreshQuotaManually(
+      [queryKey],
+      () => new Promise<void>((resolve) => (releaseOuter = resolve)),
+    );
+    await refreshQuotaManually([queryKey], async () => {});
+    mocks.getClaudeAccountQuota.mockClear();
+    await act(async () => {
+      await client.refetchQueries({ queryKey });
+    });
+    expect(mocks.getClaudeAccountQuota).toHaveBeenLastCalledWith(
+      "acc",
+      "manual",
+    );
+    releaseOuter();
+    await outer;
+
+    mocks.getClaudeAccountQuota.mockClear();
+    await act(async () => {
+      await client.refetchQueries({ queryKey });
+    });
+    expect(mocks.getClaudeAccountQuota).toHaveBeenLastCalledWith("acc", "auto");
+  });
+
   it("shows a refresh hint instead of nothing while idle", () => {
     const refetch = vi.fn();
     render(
@@ -225,7 +327,7 @@ describe("manual-only official quota (#8990)", () => {
   it("gates WorkBuddy account quota queries behind the manual-only policy", async () => {
     mocks.getSettings.mockResolvedValue({ officialQuotaManualOnly: true });
     const { result } = renderHook(
-      () => useWorkBuddyAccountQuota("wb-1", { autoRefresh: true }),
+      () => useWorkBuddyAccountQuota("wb-1", { autoRefreshMinutes: 5 }),
       { wrapper: wrapperFor(newClient()) },
     );
     await waitFor(() => expect(result.current.manualIdle).toBe(true));
@@ -234,7 +336,7 @@ describe("manual-only official quota (#8990)", () => {
     await act(async () => {
       await result.current.refresh();
     });
-    expect(mocks.workbuddyAccountQuota).toHaveBeenCalledWith("wb-1", true);
+    expect(mocks.workbuddyAccountQuota).toHaveBeenCalledWith("wb-1", "manual");
     await waitFor(() => expect(result.current.manualIdle).toBe(false));
   });
 
@@ -253,7 +355,7 @@ describe("manual-only official quota (#8990)", () => {
     expect(mocks.codebuddyAccountQuota).toHaveBeenCalledWith(
       "cb-1",
       "zh",
-      true,
+      "manual",
     );
     await waitFor(() => expect(result.current.manualIdle).toBe(false));
   });
@@ -282,11 +384,11 @@ describe("manual-only official quota (#8990)", () => {
       screen.getByRole("button", { name: zh.authCenter.quota.refreshAll }),
     );
     await screen.findByText("loaded");
-    expect(mocks.workbuddyAccountQuota).toHaveBeenCalledWith("wb-1", true);
+    expect(mocks.workbuddyAccountQuota).toHaveBeenCalledWith("wb-1", "manual");
     expect(mocks.codebuddyAccountQuota).toHaveBeenCalledWith(
       "cb-1",
       "zh",
-      true,
+      "manual",
     );
   });
 
@@ -326,7 +428,7 @@ describe("manual-only official quota (#8990)", () => {
     const client = newClient();
     const { result } = renderHook(
       () => ({
-        quota: useCodexOauthQuota(undefined),
+        quota: useCodexOauthQuotaByAccountId(null),
         plan: useQuotaPlan(["codex_oauth", "quota", "default"]),
       }),
       { wrapper: wrapperFor(client) },

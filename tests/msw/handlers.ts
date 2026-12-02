@@ -28,6 +28,7 @@ import {
   renameCustomIcon,
   deleteCustomIcon,
 } from "./state";
+import { providerCardEntries } from "../utils/providerCardFixture";
 
 const TAURI_ENDPOINT = "http://tauri.local";
 
@@ -57,6 +58,12 @@ export const handlers = [
     return success(getProviders(app));
   }),
 
+  // 供应商列表连同后端对每张卡的判断（身份、额度来源）：夹具里有的卡取后端算好的那份，
+  // 其余照普通第三方卡、不查额度
+  http.post(`${TAURI_ENDPOINT}/get_provider_cards`, async ({ request }) => {
+    const { app } = await withJson<{ app: AppId }>(request);
+    return success(providerCardEntries(app, getProviders(app)));
+  }),
   http.post(`${TAURI_ENDPOINT}/get_unreadable_providers`, () => success([])),
   http.post(`${TAURI_ENDPOINT}/get_unreadable_mcp_servers`, () => success([])),
 

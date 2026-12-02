@@ -30,9 +30,10 @@
 pub(crate) mod quota;
 
 use crate::sync_utils::MutexExt;
-#[cfg(test)]
-use quota::QuotaUnavailable;
-pub use quota::{account_quota, WorkBuddyQuota, WorkBuddyQuotaSnapshot};
+pub use quota::{
+    account_quota, is_current_account, persisted_quota, QuotaUnavailable, WorkBuddyQuota,
+    WorkBuddyQuotaSnapshot,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -649,31 +650,31 @@ impl WorkBuddyAccountManager {
 
     // ---------- 额度 ----------
 
-    /// 查额度前要知道的：上次缓存、它是不是 WorkBuddy 当前登着的号、WorkBuddy 在不在运行。
+    /// 查额度前要知道的：它是不是 WorkBuddy 当前登着的号、WorkBuddy 在不在运行。
     /// 顺手把当前登录收录 / 更新进账号表（同 `status`）。
-    fn quota_context(&self, account_id: &str) -> Result<quota::QuotaContext, AppError> {
+    /// 账号表里没有这个号时为 `None`。
+    fn quota_context(&self, account_id: &str) -> Result<Option<quota::QuotaContext>, AppError> {
         let current = self.status()?.current_account_id;
-        let cached = {
-            let store = self.lock();
-            store
-                .accounts
-                .get(account_id)
-                .ok_or_else(|| account_not_found(account_id))?
-                .quota
-                .clone()
-        };
+        if !self.lock().accounts.contains_key(account_id) {
+            return Ok(None);
+        }
         let current = current.as_deref() == Some(account_id);
         // 企业号（`.info` 带 `enterpriseId`）的额度走企业接口（同 WorkBuddy `billing()`）
         let enterprise = current
             && live_account(&self.paths)
                 .is_some_and(|account| plain(account.get("enterpriseId")).is_some());
-        Ok(quota::QuotaContext {
-            cached,
+        Ok(Some(quota::QuotaContext {
             current,
             running: current && (self.running)(),
             enterprise,
             discovery: self.paths.wbipc_discovery.clone(),
-        })
+        }))
+    }
+
+    /// 账号表里存的这个号上一次查到的额度（落盘的备份）。只给额度仓库装回数据用，见
+    /// [`quota::persisted_quota`]。
+    fn persisted_quota(&self, account_id: &str) -> Option<WorkBuddyQuotaSnapshot> {
+        self.lock().accounts.get(account_id)?.quota.clone()
     }
 
     /// 把查到的额度记进账号表。查询期间 WorkBuddy 换了号（当前登录已经不是它）就不记，返回 false。

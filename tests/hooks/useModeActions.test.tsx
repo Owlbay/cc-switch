@@ -72,7 +72,7 @@ describe("useModeActions", () => {
     );
     const { result } = renderHook(
       () => ({
-        quota: useSubscriptionQuota("claude", true),
+        quota: useSubscriptionQuota("claude", true, false, 0),
         actions: useModeActions("claude"),
       }),
       { wrapper },

@@ -19,7 +19,10 @@
 //!   认账号只解本地的 id_token / 邮箱；令牌由 agy 自己续期（Google 不轮换 refresh token，
 //!   副本里过期的 access token 切过去后 agy 会自己换新）。
 //! - 额度只问 agy 自己的 `/usage`，所以只查得到 agy 当前登着的号；查到的按账号记下
-//!   （`last_quota`），切走的号显示切走前最后一次查到的。
+//!   （`last_quota`），切走的号显示切走前最后一次查到的。账号表里这份只是落盘的备份：
+//!   查成功时写一次（[`AgyAccountManager::record_quota`]），额度仓库里没有这个号的数据时
+//!   由 `services::quota` 装回去一次（[`AgyAccountManager::persisted_quota`]），界面、托盘、
+//!   命令都从仓库读，不直接读这里。
 
 pub mod acp_login;
 pub mod identity;
@@ -247,6 +250,16 @@ impl LiveLogin {
             Self::Unrecognized(raw) => Some(raw.clone()),
         }
     }
+}
+
+/// agy 现在的登录，见 [`AgyAccountManager::try_current_login`]。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CurrentLogin {
+    /// 登着的已收录账号；没登录、没收录、认不出时为 `None`
+    pub account_id: Option<String>,
+    /// 钥匙串里那份登录的记号（进程内的哈希，不落盘、不外传）：同一份登录记号不变，没登录
+    /// 为 `None`。只用来比较两次读到的是不是同一份登录
+    pub mark: Option<u64>,
 }
 
 pub struct AgyAccountManager {
@@ -965,17 +978,35 @@ impl AgyAccountManager {
     /// 号不会自己冒出来）。没登录、读不到、格式不认识、没收录、或用户在 CC Switch 里
     /// 删过这个号时为 `None`。
     pub async fn current_account_id(&self) -> Option<String> {
-        if !keychain::supported() {
-            return None;
-        }
-        let mut store = self.store.lock().await;
-        let live = match self.read_live(&store, false).await {
-            Ok(live) => live,
+        match self.try_current_account_id().await {
+            Ok(current) => current,
             Err(error) => {
                 log::warn!("[AgyAccount] 读取 agy 当前登录失败: {error}");
-                return None;
+                None
             }
-        };
+        }
+    }
+
+    /// 同 [`Self::current_account_id`]，但钥匙串读不出来时报错，不当成「没登录」：
+    /// 调用方要分清「换了号」和「这次没读到」。
+    pub async fn try_current_account_id(&self) -> Result<Option<String>, AppError> {
+        Ok(self.try_current_login().await?.account_id)
+    }
+
+    /// agy 现在的登录：登着的已收录账号，外加一个只用来比较「登录换没换」的记号。
+    /// 没收录的登录 `account_id` 也是 `None`，靠记号才分得清「没登录」和「登了个没收录的号」。
+    pub async fn try_current_login(&self) -> Result<CurrentLogin, AppError> {
+        if !keychain::supported() {
+            return Ok(CurrentLogin::default());
+        }
+        let mut store = self.store.lock().await;
+        let live = self.read_live(&store, false).await?;
+        let mark = live.fingerprint().map(|fingerprint| {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            fingerprint.hash(&mut hasher);
+            hasher.finish()
+        });
         let (id, changed) = absorb(&mut store, live, false, false);
         if changed {
             if let Err(error) = self.persist(&store) {
@@ -983,10 +1014,13 @@ impl AgyAccountManager {
             }
         }
         remember(&store, Some(id.clone()));
-        id
+        Ok(CurrentLogin {
+            account_id: id,
+            mark,
+        })
     }
 
-    /// 记下 agy 登着这个号时查到的额度。
+    /// 记下 agy 登着这个号时查到的额度（落盘，重启后还在）。只有取数成功的那一处调。
     pub async fn record_quota(&self, account_id: &str, quota: &SubscriptionQuota) {
         let mut store = self.store.lock().await;
         let Some(account) = store.accounts.get_mut(account_id) else {
@@ -998,8 +1032,10 @@ impl AgyAccountManager {
         }
     }
 
-    /// 这个号最后一次查到的额度（可能是很久以前的，看 `queried_at`）。
-    pub async fn last_quota(&self, account_id: &str) -> Option<SubscriptionQuota> {
+    /// 账号表里存的这个号最后一次查到的额度（可能是很久以前的，看 `queried_at`）。
+    /// 只给额度仓库装回数据用（`services::quota` 的 `load_persisted`）：别处要这个号上一次
+    /// 的额度，问 `quota::last_known`，不直接读这里。
+    pub async fn persisted_quota(&self, account_id: &str) -> Option<SubscriptionQuota> {
         self.store
             .lock()
             .await

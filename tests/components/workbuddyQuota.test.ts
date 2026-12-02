@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { TFunction } from "i18next";
 import type { WorkBuddyQuota } from "@/lib/api/auth";
-import { workbuddyCardLines } from "@/components/providers/workbuddyQuota";
-import { workbuddyQuotaState } from "@/components/settings/auth/AccountQuota";
+import {
+  workbuddyAccountView,
+  workbuddyCardLines,
+} from "@/components/providers/workbuddyQuota";
 
 const t = ((key: string, options?: Record<string, unknown>) =>
   options && Object.keys(options).length
@@ -117,9 +119,9 @@ describe("workbuddyCardLines", () => {
   });
 });
 
-describe("workbuddyQuotaState", () => {
+describe("workbuddyAccountView", () => {
   it("labels the row with the plan name", () => {
-    const state = workbuddyQuotaState(t, quota(), false, "en");
+    const state = workbuddyAccountView(t, quota(), "en");
     expect(state).toMatchObject({
       kind: "rows",
       rows: [{ label: "体验版", line: { value: "300" } }],
@@ -127,10 +129,9 @@ describe("workbuddyQuotaState", () => {
   });
 
   it("says used up when no credits are left", () => {
-    const state = workbuddyQuotaState(
+    const state = workbuddyAccountView(
       t,
       quota({ snapshot: { ...snapshot, remaining: 0, used: 1500 } }),
-      false,
       "en",
     );
     expect(state).toMatchObject({
@@ -141,16 +142,12 @@ describe("workbuddyQuotaState", () => {
 
   it("reports a failed query without a previous result", () => {
     expect(
-      workbuddyQuotaState(
+      workbuddyAccountView(
         t,
         quota({ snapshot: null, unavailable: "failed", error: "boom" }),
-        false,
         "en",
       ),
     ).toEqual({ kind: "failed", reason: "boom" });
-    expect(workbuddyQuotaState(t, undefined, true, "en")).toEqual({
-      kind: "loading",
-    });
   });
 });
 
@@ -233,7 +230,7 @@ describe("workbuddyExpiryLine", () => {
   });
 
   it("adds an expiry row in the auth center", () => {
-    const state = workbuddyQuotaState(t, withExpiries(expiries), false, "en");
+    const state = workbuddyAccountView(t, withExpiries(expiries), "en");
     expect(
       state?.kind === "rows" && state.rows.map((row) => row.label),
     ).toEqual(["体验版", "workbuddy.quota.expiry"]);

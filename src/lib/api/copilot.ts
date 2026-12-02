@@ -6,6 +6,8 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
+import type { QuotaTrigger } from "@/lib/query/quotaPolicy";
+import type { QuotaFailureKind } from "@/types/subscription";
 
 /**
  * GitHub 账号信息（公开信息）
@@ -96,29 +98,27 @@ export interface CopilotUsageResponse {
 }
 
 /**
- * 获取 Copilot 使用量信息
- *
- * @returns 使用量信息，包含计划类型、重置日期和配额快照
+ * 后端额度仓库里一个 GitHub 账号的 Copilot 额度（同后端 `CopilotQuota`），随
+ * `usage-cache-updated` 事件下发：查到了 `usage` 是 GitHub 的原始用量，没查到为 null。
  */
-export async function copilotGetUsage(): Promise<CopilotUsageResponse> {
-  return invoke<CopilotUsageResponse>("copilot_get_usage");
-}
-
-/** Copilot CLI 当前登录的 GitHub 账号，以及授权中心里与它对应的账号。 */
-export interface CopilotCliSignedInAccount {
-  login: string;
-  githubDomain: string;
-  accountId: string | null;
+export interface CopilotQuotaSnapshot {
+  usage: CopilotUsageResponse | null;
+  failureKind?: QuotaFailureKind | null;
+  error: string | null;
+  /** 查到的时间（毫秒时间戳） */
+  queriedAt: number | null;
 }
 
 /**
- * 读 Copilot CLI 当前登录的账号（`~/.copilot/config.json`），并在授权中心里按用户名和
- * 域名找对应账号。Copilot CLI 没登录时返回 `null`。
+ * 授权中心默认 GitHub 账号的 Copilot 使用量。经后端的统一刷新入口取数，`trigger` 说明是
+ * 界面自己发起的还是用户点的刷新。
+ *
+ * @returns 使用量信息，包含计划类型、重置日期和配额快照
  */
-export async function copilotCliSignedInAccount(): Promise<CopilotCliSignedInAccount | null> {
-  return invoke<CopilotCliSignedInAccount | null>(
-    "copilot_cli_signed_in_account",
-  );
+export async function copilotGetUsage(
+  trigger: QuotaTrigger,
+): Promise<CopilotUsageResponse> {
+  return invoke<CopilotUsageResponse>("copilot_get_usage", { trigger });
 }
 
 // ==================== 多账号管理 API ====================
@@ -138,15 +138,18 @@ export async function copilotGetModelsForAccount(
 }
 
 /**
- * 获取指定账号的 Copilot 使用量信息
+ * 获取指定账号的 Copilot 使用量信息，经后端的统一刷新入口取数。
  *
  * @param accountId - GitHub 用户 ID
+ * @param trigger - 界面自己发起的（`auto`）还是用户点的刷新（`manual`）
  * @returns 使用量信息
  */
 export async function copilotGetUsageForAccount(
   accountId: string,
+  trigger: QuotaTrigger,
 ): Promise<CopilotUsageResponse> {
   return invoke<CopilotUsageResponse>("copilot_get_usage_for_account", {
     accountId,
+    trigger,
   });
 }

@@ -400,7 +400,7 @@ describe("CodebuddyAccountSection", () => {
     expect(mocks.quota).toHaveBeenCalledWith(
       "100@www.codebuddy.cn",
       "zh",
-      false,
+      "auto",
     );
 
     await userEvent.click(
@@ -410,7 +410,7 @@ describe("CodebuddyAccountSection", () => {
       expect(mocks.quota).toHaveBeenCalledWith(
         "100@www.codebuddy.cn",
         "zh",
-        true,
+        "manual",
       ),
     );
   });
@@ -471,7 +471,7 @@ describe("CodebuddyAccountSection", () => {
     expect(mocks.quota).toHaveBeenCalledWith(
       "100@www.codebuddy.cn",
       "zh",
-      false,
+      "auto",
     );
 
     await userEvent.click(screen.getByRole("button", { name: "全部刷新" }));
@@ -479,7 +479,7 @@ describe("CodebuddyAccountSection", () => {
       expect(mocks.quota).toHaveBeenCalledWith(
         "100@www.codebuddy.cn",
         "zh",
-        true,
+        "manual",
       ),
     );
   });

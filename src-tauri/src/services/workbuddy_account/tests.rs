@@ -4,6 +4,16 @@ use serde_json::json;
 
 use super::*;
 
+/// 同取数入口的调法：这个号上一次的结果由额度仓库给，重启后仓库里的那份就是账号表里
+/// 存的（`quota::last_known`）——测试里没有仓库，直接取账号表里那份传进去。
+async fn account_quota(
+    manager: Arc<WorkBuddyAccountManager>,
+    account_id: String,
+) -> Result<WorkBuddyQuota, crate::services::quota::QuotaFetchError> {
+    let last = quota::persisted_quota(Arc::clone(&manager), account_id.clone()).await;
+    super::account_quota(manager, account_id, last).await
+}
+
 /// 全部落在临时目录里：CC Switch 数据目录、假的 auth 目录、假的 keyblob。
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -724,10 +734,7 @@ fn quota_cache_survives_re_captures_of_the_login() {
     fx.sign_in("u-1", 2);
     manager.status().unwrap();
     let reloaded = fx.manager();
-    assert_eq!(
-        reloaded.quota_context("u-1").unwrap().cached,
-        Some(snapshot)
-    );
+    assert_eq!(reloaded.persisted_quota("u-1"), Some(snapshot));
 }
 
 #[cfg(unix)]
@@ -890,7 +897,7 @@ mod wbipc {
             ],
         );
 
-        let quota = account_quota(Arc::clone(&manager), "u-1".into(), false)
+        let quota = account_quota(Arc::clone(&manager), "u-1".into())
             .await
             .unwrap();
         assert!(quota.current);
@@ -952,18 +959,12 @@ mod wbipc {
             .unwrap()
             .ends_with(" 00:00:00"));
 
-        // WorkBuddy 退出后：缓存还在，强制刷新说明是因为没在运行
+        // WorkBuddy 退出后：账号表里存的上次结果还在，再查说明是因为没在运行
         fx.running.store(false, Ordering::SeqCst);
         let reloaded = Arc::new(fx.manager());
-        let cached = account_quota(Arc::clone(&reloaded), "u-1".into(), true)
-            .await
-            .unwrap();
+        let cached = account_quota(reloaded, "u-1".into()).await.unwrap();
         assert_eq!(cached.unavailable, Some(QuotaUnavailable::NotRunning));
-        assert_eq!(cached.snapshot, Some(snapshot.clone()));
-        // 不强制时 5 分钟内直接用缓存
-        let within_ttl = account_quota(reloaded, "u-1".into(), false).await.unwrap();
-        assert_eq!(within_ttl.unavailable, None);
-        assert_eq!(within_ttl.snapshot, Some(snapshot));
+        assert_eq!(cached.snapshot, Some(snapshot));
     }
 
     #[tokio::test]
@@ -993,7 +994,7 @@ mod wbipc {
             ],
         );
 
-        let quota = account_quota(manager, "u-1".into(), true).await.unwrap();
+        let quota = account_quota(manager, "u-1".into()).await.unwrap();
         assert_eq!(quota.unavailable, None);
         let snapshot = quota.snapshot.expect("fresh snapshot");
         assert_eq!((snapshot.total, snapshot.used), (20000.0, 483.6));
@@ -1035,7 +1036,7 @@ mod wbipc {
             vec![(quota::SUMMARY_PATH, summary())],
         );
 
-        let quota = account_quota(manager, "u-1".into(), true).await.unwrap();
+        let quota = account_quota(manager, "u-1".into()).await.unwrap();
         assert_eq!(quota.unavailable, Some(QuotaUnavailable::Failed));
         assert!(quota.snapshot.is_none());
         broker.task.await.unwrap();
@@ -1060,7 +1061,7 @@ mod wbipc {
             vec![(quota::SUMMARY_PATH, summary())],
         );
 
-        let quota = account_quota(manager, "u-1".into(), true).await.unwrap();
+        let quota = account_quota(manager, "u-1".into()).await.unwrap();
         assert_eq!(quota.unavailable, None);
         let snapshot = quota.snapshot.expect("totals still fresh");
         assert_eq!(snapshot.remaining, 40.0);
@@ -1079,15 +1080,87 @@ async fn other_accounts_only_get_their_cached_quota() {
     fx.sign_in("u-2", 1);
     manager.import_current().unwrap();
     // 没有发现文件：要是去连了也只会是 not_running，这里应当根本不查
-    let quota = account_quota(Arc::clone(&manager), "u-1".into(), true)
+    let quota = account_quota(Arc::clone(&manager), "u-1".into())
         .await
         .unwrap();
     assert!(!quota.current);
     assert_eq!(quota.unavailable, Some(QuotaUnavailable::NotCurrent));
     assert!(quota.snapshot.is_none());
-    assert!(account_quota(manager, "missing".into(), false)
-        .await
-        .is_err());
+    assert!(account_quota(manager, "missing".into()).await.is_err());
+}
+
+/// 取数入口的接线（`quota::workbuddy_quota_with`）：查不到新的时给的「上次结果」是额度
+/// 仓库里这个键的那份；仓库里没有时才是账号表里落盘的那份，由仓库读回来并装进去。
+#[tokio::test]
+async fn the_fetch_entry_hands_the_stores_last_known_snapshot_to_the_query() {
+    use crate::services::quota::{self, QuotaAccountService, QuotaRaw, QuotaSourceKey, QuotaStore};
+
+    let fx = Fixture::new();
+    fx.running.store(true, Ordering::SeqCst);
+    fx.sign_in("u-1", 1);
+    let manager = Arc::new(fx.manager());
+    manager.import_current().unwrap();
+    let snapshot = |remaining: f64| WorkBuddyQuotaSnapshot {
+        plan_name: None,
+        is_paid: false,
+        total: 10.0,
+        remaining,
+        used: 10.0 - remaining,
+        unlimited: false,
+        queried_at: 1,
+        expiries: None,
+    };
+    // 账号表里落盘的是 4；之后换了号，u-1 不再是当前登录，只能给上次的结果
+    assert!(manager.save_quota("u-1", snapshot(4.0)).unwrap());
+    fx.sign_in("u-2", 1);
+    manager.import_current().unwrap();
+
+    let key = QuotaSourceKey::account(QuotaAccountService::Workbuddy, "u-1");
+    let on_disk = || async {
+        let snapshot = super::persisted_quota(Arc::clone(&manager), "u-1".into()).await?;
+        Some(QuotaRaw::from(WorkBuddyQuota {
+            snapshot: Some(snapshot),
+            current: false,
+            unavailable: Some(QuotaUnavailable::NotCurrent),
+            error: None,
+        }))
+    };
+    let query = |store: &'static QuotaStore| {
+        let key = key.clone();
+        let manager = Arc::clone(&manager);
+        async move {
+            quota::workbuddy_quota_with(manager, "u-1", || {
+                quota::last_known_with(store, &key, on_disk)
+            })
+            .await
+            .unwrap()
+        }
+    };
+
+    // 仓库里有这个键的数据（比盘上的新）：给仓库里的
+    let store: &'static QuotaStore = Box::leak(Box::new(QuotaStore::new()));
+    store.seed(
+        key.clone(),
+        WorkBuddyQuota {
+            snapshot: Some(snapshot(7.0)),
+            current: true,
+            unavailable: None,
+            error: None,
+        },
+    );
+    let from_store = query(store).await;
+    assert_eq!(from_store.unavailable, Some(QuotaUnavailable::NotCurrent));
+    assert_eq!(from_store.snapshot, Some(snapshot(7.0)));
+
+    // 重启后仓库是空的：读回盘上的那份，并装进仓库
+    let store: &'static QuotaStore = Box::leak(Box::new(QuotaStore::new()));
+    let after_restart = query(store).await;
+    assert_eq!(after_restart.snapshot, Some(snapshot(4.0)));
+    let restored = store
+        .get(&key)
+        .and_then(|entry| entry.raw().clone().into_workbuddy())
+        .and_then(|quota| quota.snapshot);
+    assert_eq!(restored, Some(snapshot(4.0)));
 }
 
 #[tokio::test]
@@ -1096,7 +1169,7 @@ async fn current_account_without_running_workbuddy_reports_not_running() {
     fx.sign_in("u-1", 1);
     let manager = Arc::new(fx.manager());
     manager.import_current().unwrap();
-    let quota = account_quota(manager, "u-1".into(), false).await.unwrap();
+    let quota = account_quota(manager, "u-1".into()).await.unwrap();
     assert!(quota.current);
     assert_eq!(quota.unavailable, Some(QuotaUnavailable::NotRunning));
     assert!(quota.snapshot.is_none());

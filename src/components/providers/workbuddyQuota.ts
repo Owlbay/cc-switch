@@ -1,11 +1,9 @@
-import { useRef } from "react";
 import type { TFunction } from "i18next";
-import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { authApi } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import type { WorkBuddyCreditExpiry, WorkBuddyQuota } from "@/lib/api/auth";
-import { isManualIdle, useQuotaPolicy } from "@/lib/query/quotaPolicy";
+import { QUOTA_STALE_AFTER_MS, useQuotaQuery } from "@/lib/query/quotaPolicy";
 import {
   countdownStr,
   failedLines,
@@ -17,57 +15,43 @@ import {
   type QuotaDisplay,
   type QuotaLine,
 } from "@/components/quota/quotaRules";
+import type { QuotaView } from "@/components/quota/quotaView";
 
 export const WORKBUDDY_QUOTA_KEY = ["workbuddy-account-quota"] as const;
 
-const REFETCH_INTERVAL = 5 * 60 * 1000;
-
-let workbuddyForceRefreshEpoch = 0;
-
-/** 授权中心「全部刷新」时调用：让下一次 WorkBuddy 额度重查同样跳过后端 5 分钟缓存。 */
-export function markWorkBuddyQuotaForceRefresh() {
-  workbuddyForceRefreshEpoch += 1;
-}
-
 /**
- * WorkBuddy 账号的套餐与积分。卡片、表单和授权中心共用一份缓存；后端 5 分钟内走缓存，
- * `refresh()` 与授权中心「全部刷新」跳过缓存重查。只有 WorkBuddy 正在运行时当前账号才查得到新的；
- * 查不到新的（没运行、不是当前号…）时后端立刻回上次结果，界面看着像没反应，所以弹一句原因。
+ * WorkBuddy 账号的套餐与积分。卡片、表单和授权中心共用一份缓存；自动发起的查询后端短时间内
+ * 用上一次的结果，`refresh()` 与授权中心「全部刷新」是用户点的刷新，后端每次都重查。只有
+ * WorkBuddy 正在运行时当前账号才查得到新的；查不到新的（没运行、不是当前号…）时后端立刻回
+ * 上次结果，界面看着像没反应，所以弹一句原因。
+ *
+ * `autoRefreshMinutes` 是定时重查的间隔（分钟），卡片传后端随额度来源下发的值；不给或为 0
+ * 时不定时重查（表单、授权中心的账号行）。
  */
 export function useWorkBuddyAccountQuota(
   accountId: string | null,
-  options: { autoRefresh?: boolean } = {},
+  options: { autoRefreshMinutes?: number } = {},
 ) {
+  const autoRefreshMinutes = options.autoRefreshMinutes ?? 0;
   const { t } = useTranslation();
-  const force = useRef(false);
-  const seenForceEpoch = useRef(workbuddyForceRefreshEpoch);
-  const policy = useQuotaPolicy();
-  const autoAllowed = policy.autoAllowed;
-  const query = useQuery({
+  const query = useQuotaQuery({
     queryKey: [...WORKBUDDY_QUOTA_KEY, accountId],
-    queryFn: () => {
-      const skipCache =
-        force.current || seenForceEpoch.current !== workbuddyForceRefreshEpoch;
-      force.current = false;
-      seenForceEpoch.current = workbuddyForceRefreshEpoch;
-      return authApi.workbuddyAccountQuota(accountId!, skipCache);
-    },
-    enabled: autoAllowed && Boolean(accountId),
-    staleTime: REFETCH_INTERVAL,
+    queryFn: (trigger) => authApi.workbuddyAccountQuota(accountId!, trigger),
+    enabled: Boolean(accountId),
+    staleTime: QUOTA_STALE_AFTER_MS,
     refetchInterval:
-      autoAllowed && options.autoRefresh ? REFETCH_INTERVAL : false,
+      autoRefreshMinutes > 0 ? autoRefreshMinutes * 60 * 1000 : false,
     refetchOnWindowFocus: false,
     retry: false,
   });
   const refresh = async () => {
-    force.current = true;
     const result = await query.refetch();
     const quota = result.data;
     const note = quota?.snapshot ? workbuddyStaleNote(t, quota) : undefined;
     if (note) toast.info(note);
     return result;
   };
-  return { ...query, refresh, manualIdle: isManualIdle(policy, query) };
+  return { ...query, refresh };
 }
 
 /** 积分数：一万以上用紧凑写法（「12.3万」「12.3K」） */
@@ -298,6 +282,66 @@ export function workbuddyCardLines(
   }
   if (quota.unavailable === "failed") {
     return failedLines(t, quota.error || t("workbuddy.quota.unavailable"));
+  }
+  return null;
+}
+
+/**
+ * 授权中心账号行的额度列：一行「套餐名  额度条  剩余积分」，悬停写全剩余 / 总量 / 已用；
+ * 显示的是上次结果时悬停说明原因。还没有结果时：当前号且 WorkBuddy 没运行给一句提示，
+ * 查询失败写「额度没查到」，其余不显示。`planInLabel`：行标签用套餐名；授权中心把套餐放在
+ * 账号第二行，传 false 只写「积分」。
+ */
+export function workbuddyAccountView(
+  t: TFunction,
+  quota: WorkBuddyQuota,
+  locale: string,
+  display: QuotaDisplay = "left",
+  planInLabel = true,
+): QuotaView {
+  const credits = workbuddyCreditsLine(t, quota, locale, display);
+  if (credits) {
+    const expiry = workbuddyExpiryLine(t, quota, locale);
+    return {
+      kind: "rows",
+      rows: [
+        {
+          label:
+            (planInLabel ? credits.planName : undefined) ??
+            t("workbuddy.quota.credits"),
+          line: credits.line,
+        },
+        ...(expiry
+          ? [{ label: t("workbuddy.quota.expiry"), line: expiry }]
+          : []),
+      ],
+    };
+  }
+  if (quota.unavailable === "not_running" && quota.current) {
+    const caption = t("workbuddy.quota.openToQuery");
+    return {
+      kind: "rows",
+      rows: [
+        {
+          label: t("workbuddy.quota.credits"),
+          line: {
+            key: "workbuddy_not_running",
+            left: Infinity,
+            tone: "muted",
+            text: caption,
+            caption,
+            value: "",
+            detail: t("workbuddy.quota.onlyWhileRunning"),
+          },
+        },
+      ],
+    };
+  }
+  if (quota.unavailable === "failed") {
+    return {
+      kind: "failed",
+      reason: quota.error || t("workbuddy.quota.unavailable"),
+    };
   }
   return null;
 }

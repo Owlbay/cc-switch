@@ -6,8 +6,9 @@ import { ProviderCard } from "@/components/providers/ProviderCard";
 import type { ManagedAuthStatus } from "@/lib/api";
 import type { Provider } from "@/types";
 import { createTestQueryClient } from "../utils/testQueryClient";
+import { seedResolvedCard } from "../utils/quotaSource";
 
-const quotaFooter = vi.hoisted(() => vi.fn());
+const quotaQuery = vi.hoisted(() => vi.fn());
 
 vi.mock("@/components/providers/ProviderCardActions", () => ({
   ProviderCardActions: (props: { onDuplicate?: () => void }) =>
@@ -17,16 +18,41 @@ vi.mock("@/components/providers/ProviderCardActions", () => ({
 }));
 vi.mock("@/components/ProviderIcon", () => ({ ProviderIcon: () => null }));
 vi.mock("@/components/UsageFooter", () => ({ default: () => null }));
-vi.mock("@/components/CodebuddyAccountQuotaFooter", () => ({
-  default: (props: { accountId: string }) => {
-    quotaFooter(props);
-    return <div>codebuddy-quota</div>;
+// 额度区是登记表里 `codebuddy` 这一条经通用额度区画的；这里只替掉取数，看它查的是哪个号
+vi.mock("@/lib/query/subscription", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/query/subscription")>()),
+  useCodebuddyAccountQuota: (accountId: string | null) => {
+    quotaQuery(accountId);
+    return {
+      data: accountId
+        ? {
+            credentialStatus: "valid",
+            success: true,
+            planName: "Pro",
+            isPaid: true,
+            enterprise: false,
+            unlimited: false,
+            total: 100,
+            remaining: 40,
+            used: 60,
+            expiries: null,
+            error: null,
+            queriedAt: null,
+          }
+        : undefined,
+      isFetching: false,
+      isError: false,
+      error: null,
+      refresh: vi.fn(),
+      manualIdle: false,
+    };
   },
 }));
 vi.mock("@/lib/query/failover", () => ({
   useProviderHealth: () => ({ data: undefined }),
 }));
-vi.mock("@/lib/query/queries", () => ({
+vi.mock("@/lib/query/queries", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/query/queries")>()),
   useUsageQuery: () => ({ data: undefined }),
 }));
 
@@ -69,6 +95,9 @@ function renderCard(
 ) {
   const queryClient = createTestQueryClient();
   queryClient.setQueryData(["managed-auth-status", "codebuddy_oauth"], status);
+  // 额度来源取后端对这张卡解析出的那份：官方登录卡的额度属于卡上绑定的 CodeBuddy 账号；
+  // 模型卡没开用量脚本，不查
+  seedResolvedCard(queryClient, "codebuddy", provider);
   return render(
     <QueryClientProvider client={queryClient}>
       <ProviderCard
@@ -90,10 +119,9 @@ describe("ProviderCard CodeBuddy official sign-in", () => {
   it("shows the bound account, its site and its credits", () => {
     renderCard(card("1@www.codebuddy.cn"));
     expect(screen.getByText("alice · 国内版")).toBeInTheDocument();
-    expect(screen.getByText("codebuddy-quota")).toBeInTheDocument();
-    expect(quotaFooter).toHaveBeenCalledWith({
-      accountId: "1@www.codebuddy.cn",
-    });
+    // 卡片上没有档名一列：套餐名和剩余积分写成一句
+    expect(screen.getByText("Pro 40")).toBeInTheDocument();
+    expect(quotaQuery).toHaveBeenCalledWith("1@www.codebuddy.cn");
   });
 
   it("asks to choose again when the bound account was removed", async () => {
@@ -101,7 +129,9 @@ describe("ProviderCard CodeBuddy official sign-in", () => {
     const provider = card("9@www.codebuddy.ai");
     renderCard(provider, onEdit);
     expect(screen.getByText("账号已删除，请重新选择")).toBeInTheDocument();
-    expect(screen.queryByText("codebuddy-quota")).not.toBeInTheDocument();
+    expect(screen.queryByText("Pro 40")).not.toBeInTheDocument();
+    // 绑的号已经不在授权中心：不拿它去查
+    expect(quotaQuery).not.toHaveBeenCalledWith("9@www.codebuddy.ai");
     await userEvent.click(screen.getByRole("button", { name: "选择账号" }));
     expect(onEdit).toHaveBeenCalledWith(provider);
   });

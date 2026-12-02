@@ -6,7 +6,7 @@ interface PlanCarrier {
   planName?: string | null;
 }
 
-type PlanPicker = (data: unknown) => string | null | undefined;
+export type PlanPicker = (data: unknown) => string | null | undefined;
 
 const defaultPick: PlanPicker = (data) => (data as PlanCarrier).planName;
 
@@ -16,7 +16,7 @@ const defaultPick: PlanPicker = (data) => (data as PlanCarrier).planName;
  */
 export function useQuotaPlansByKey(
   entries: [string, QueryKey][],
-  pick: PlanPicker,
+  pick: PlanPicker = defaultPick,
 ): Record<string, string> {
   const queryClient = useQueryClient();
   const subscribe = useCallback(
@@ -52,21 +52,6 @@ export function useQuotaPlansByKey(
     return plans;
     // 名字已经在快照里，entries 换了数组引用不用重算
   }, [snapshot]);
-}
-
-/**
- * 授权中心账号行第二行的套餐：各服务的账号额度查询（`[service, "quota", accountId]`）
- * 顺带带回套餐。
- */
-export function useAccountQuotaPlans(
-  service: string,
-  accountIds: string[],
-  pick: PlanPicker = defaultPick,
-): Record<string, string> {
-  return useQuotaPlansByKey(
-    accountIds.map((id) => [id, [service, "quota", id]]),
-    pick,
-  );
 }
 
 /** 供应商卡片副标题的套餐：读卡片额度那个查询的缓存；`queryKey` 为 null 时不显示 */

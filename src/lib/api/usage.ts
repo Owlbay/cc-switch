@@ -16,11 +16,21 @@ import type {
 import type { FetchedExchangeRates, UsageResult } from "@/types";
 import type { AppId } from "./types";
 import type { TemplateType } from "@/config/constants";
+import type { QuotaTrigger } from "@/lib/query/quotaPolicy";
 
 export const usageApi = {
-  // Provider usage script methods
-  query: async (providerId: string, appId: AppId): Promise<UsageResult> => {
-    return invoke("queryProviderUsage", { providerId, app: appId });
+  /**
+   * 按这张卡存的用量配置查一次额度（第三方余额、套餐、自定义脚本，以及卡上存着的官方
+   * 模板）。`trigger`：`auto` 是界面自己发起的，`manual` 是用户点的刷新。开了「只手动查询
+   * 额度」时，后端不替自动触发的请求查官方账号接口：有快照就给快照，没有就返回 `null`
+   * （还没查过）。
+   */
+  query: async (
+    providerId: string,
+    appId: AppId,
+    trigger: QuotaTrigger,
+  ): Promise<UsageResult | null> => {
+    return invoke("queryProviderUsage", { providerId, app: appId, trigger });
   },
 
   testScript: async (

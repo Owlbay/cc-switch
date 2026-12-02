@@ -10,6 +10,9 @@ use crate::error::AppError;
 use crate::services::codebuddy_account::{
     CodebuddyAccountManager, CodebuddyLiveSummary, CodebuddyQuota,
 };
+use crate::services::quota::{
+    self, QuotaAccountService, QuotaRaw, QuotaRequest, QuotaSourceKey, QuotaTrigger,
+};
 use crate::store::AppState;
 
 pub struct CodebuddyAccountState(pub Arc<CodebuddyAccountManager>);
@@ -144,21 +147,30 @@ pub async fn codebuddy_account_switch_provider(
 }
 
 /// 授权中心账号行的套餐与积分：用这个账号副本里的令牌只读查询，不切号、不续期。
-/// 5 分钟内重复查询走缓存，`force` 为 true（手动刷新）时跳过缓存。
+/// 自动发起的查询 5 分钟内用上一次的结果（时效由统一刷新入口管）；`trigger` 为 `manual`
+/// （用户点的刷新）或界面换了语言时重查。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn codebuddy_account_quota(
+    app: tauri::AppHandle,
     account_id: String,
     lang: Option<String>,
-    force: Option<bool>,
-    state: tauri::State<'_, CodebuddyAccountState>,
+    trigger: QuotaTrigger,
+    app_state: tauri::State<'_, AppState>,
 ) -> Result<CodebuddyQuota, String> {
-    state
-        .0
-        .quota(
-            &account_id,
-            lang.as_deref().unwrap_or("zh"),
-            force.unwrap_or(false),
-        )
-        .await
-        .map_err(|e| e.to_string())
+    let key = QuotaSourceKey::account(QuotaAccountService::Codebuddy, account_id);
+    let wanted = crate::services::codebuddy_account::quota_lang(lang.as_deref().unwrap_or("zh"));
+    // 仓库里那份的套餐名是别的语言查的：不复用
+    let other_lang = quota::read(&app_state.quota_store, &key).is_some_and(
+        |entry| matches!(entry.raw(), QuotaRaw::Codebuddy(cached) if cached.lang != wanted),
+    );
+    let request = QuotaRequest::new(key).lang(lang);
+    let refreshed = if other_lang {
+        quota::refresh(&app, request, std::time::Duration::ZERO, trigger).await?
+    } else {
+        quota::refresh_interactive(&app, request, trigger).await?
+    };
+    refreshed
+        .raw
+        .into_codebuddy()
+        .ok_or_else(|| "unexpected CodeBuddy quota shape".to_string())
 }

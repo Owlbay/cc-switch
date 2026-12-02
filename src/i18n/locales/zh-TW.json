@@ -579,6 +579,10 @@
         "enabledDescription": "控制 cc-switch.log；不影響請求用量記錄和 crash.log",
         "openLog": "開啟日誌",
         "openLogFailed": "開啟日誌所在位置失敗：{{error}}",
+        "copyQuotaDiagnostics": "複製額度診斷資訊",
+        "quotaDiagnosticsCopied": "額度診斷資訊已複製（{{count}} 筆快照）",
+        "quotaDiagnosticsFailed": "複製額度診斷資訊失敗：{{error}}",
+        "quotaDiagnosticsHint": "系統匣和主視窗顯示的額度對不上時，複製後貼給開發者。只含各額度快照的來源、時間和失敗類別，帳號與供應商 ID 已遮蔽",
         "level": "日誌層級",
         "levelDescription": "設定輸出的最低日誌層級",
         "levels": {

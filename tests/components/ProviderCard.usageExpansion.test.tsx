@@ -7,6 +7,7 @@ import type { TemplateType } from "@/config/constants";
 import { usageKeys } from "@/lib/query/usage";
 import type { Provider } from "@/types";
 import { createTestQueryClient } from "../utils/testQueryClient";
+import { seedResolvedCard } from "../utils/quotaSource";
 
 vi.mock("@/components/providers/ProviderActions", () => ({
   ProviderActions: () => null,
@@ -16,11 +17,13 @@ vi.mock("@/components/UsageFooter", () => ({
   default: ({ inline }: { inline: boolean }) =>
     inline ? null : <div>expanded-plan-details</div>,
 }));
-vi.mock("@/components/SubscriptionQuotaFooter", () => ({
-  default: () => <div>official-subscription-quota</div>,
-}));
-vi.mock("@/components/CopilotQuotaFooter", () => ({
-  default: () => <div>copilot-account-quota</div>,
+vi.mock("@/components/quota/ProviderQuotaFooter", async () => ({
+  ProviderQuotaFooter: (
+    await import("../utils/quotaFooterMock")
+  ).quotaFooterByKind({
+    clientLogin: () => <div>official-subscription-quota</div>,
+    copilot: () => <div>copilot-account-quota</div>,
+  }),
 }));
 vi.mock("@/lib/query/failover", () => ({
   useProviderHealth: () => ({ data: undefined }),
@@ -47,6 +50,7 @@ function renderCard({
     },
   };
   const queryClient = createTestQueryClient();
+  seedResolvedCard(queryClient, "claude", provider);
   // A disabled React Query observer still receives existing cache entries.
   queryClient.setQueryData(usageKeys.script(provider.id, "claude"), {
     success: true,

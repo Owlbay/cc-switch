@@ -49,6 +49,7 @@ import { hermesApi } from "@/lib/api/hermes";
 import type { ProviderEditorSave } from "@/lib/api/providers";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
 import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
+import { useQuotaSourceSync } from "@/lib/query/quotaSource";
 import {
   useTrayAppPageSeen,
   useTrayNavigation,
@@ -384,6 +385,7 @@ function App() {
   const providerScrollContainerRef = useRef<HTMLDivElement>(null);
 
   useUsageCacheBridge();
+  useQuotaSourceSync();
 
   useLayoutEffect(() => {
     if (currentView !== "providers") return;

@@ -1,4 +1,4 @@
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::app_config::AppType;
 use crate::commands::agy_account::{AgyAccountState, LoginSurface};
@@ -17,6 +17,7 @@ use crate::proxy::providers::xai_oauth_auth::{XaiOAuthAccount, XaiOAuthError};
 use crate::services::agy_account::AgyAccount;
 use crate::services::claude_account::ClaudeAccount;
 use crate::services::codebuddy_account::CodebuddyAccount;
+use crate::services::quota::{self, QuotaAccountService};
 use crate::services::workbuddy_account::WorkBuddyAccount;
 use crate::store::AppState;
 
@@ -27,6 +28,32 @@ const AUTH_PROVIDER_AGY_OAUTH: &str = "agy_oauth";
 const AUTH_PROVIDER_WORKBUDDY_ACCOUNT: &str = "workbuddy_account";
 const AUTH_PROVIDER_CODEBUDDY_OAUTH: &str = "codebuddy_oauth";
 const AUTH_PROVIDER_CLAUDE_OFFICIAL: &str = "claude_official";
+
+/// 授权中心的每个服务，和它的账号在额度仓库里对应的账号服务。删号、登出时按这张表清
+/// 快照；`ensure_auth_provider` 认的服务都要在这里（见 `tests`）。
+const QUOTA_SERVICES: [(&str, QuotaAccountService); 7] = [
+    (AUTH_PROVIDER_GITHUB_COPILOT, QuotaAccountService::Copilot),
+    (AUTH_PROVIDER_CODEX_OAUTH, QuotaAccountService::Codex),
+    (AUTH_PROVIDER_XAI_OAUTH, QuotaAccountService::Xai),
+    (AUTH_PROVIDER_AGY_OAUTH, QuotaAccountService::Agy),
+    (
+        AUTH_PROVIDER_WORKBUDDY_ACCOUNT,
+        QuotaAccountService::Workbuddy,
+    ),
+    (
+        AUTH_PROVIDER_CODEBUDDY_OAUTH,
+        QuotaAccountService::Codebuddy,
+    ),
+    (AUTH_PROVIDER_CLAUDE_OFFICIAL, QuotaAccountService::Claude),
+];
+
+/// 授权中心的服务在额度仓库里对应的账号服务。
+fn quota_service(auth_provider: &str) -> Option<QuotaAccountService> {
+    QUOTA_SERVICES
+        .iter()
+        .find(|(name, _)| *name == auth_provider)
+        .map(|(_, service)| *service)
+}
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ManagedAuthAccount {
@@ -731,6 +758,7 @@ pub async fn auth_remove_account(
     claude_state: State<'_, ClaudeAccountState>,
 ) -> Result<(), String> {
     let auth_provider = ensure_auth_provider(&auth_provider)?;
+    let removed_id = account_id.clone();
     let result = match auth_provider {
         AUTH_PROVIDER_GITHUB_COPILOT => {
             let auth_manager = copilot_state.0.write().await;
@@ -781,7 +809,10 @@ pub async fn auth_remove_account(
         }
         _ => unreachable!(),
     };
-    // 删除账号可能已成功、后续解绑失败，仍检查落盘后的账号标签。
+    // 删除账号可能已成功、后续解绑失败：快照照清，仍检查落盘后的账号标签。
+    if let Some(service) = quota_service(auth_provider) {
+        quota::forget_account(&app_state.quota_store, service, &removed_id);
+    }
     crate::tray::schedule_tray_status_check(&app);
     result
 }
@@ -849,11 +880,18 @@ pub async fn auth_set_default_account(
                 .map_err(|e| e.to_string())
         }
         // 切 agy 的全局登录（写钥匙串）
-        AUTH_PROVIDER_AGY_OAUTH => agy_state
-            .0
-            .switch_to(&account_id)
-            .await
-            .map_err(|e| e.to_string()),
+        AUTH_PROVIDER_AGY_OAUTH => {
+            let switched = agy_state
+                .0
+                .switch_to(&account_id)
+                .await
+                .map_err(|e| e.to_string());
+            // 客户端登录键下那份额度是上一个号的
+            if let (Ok(()), Some(app_state)) = (&switched, app.try_state::<AppState>()) {
+                quota::forget_client_login(&app_state.quota_store, &AppType::Agy);
+            }
+            switched
+        }
         // 还原这个账号的那组凭据文件（要求 WorkBuddy 已退出）
         AUTH_PROVIDER_WORKBUDDY_ACCOUNT => {
             run_workbuddy(&workbuddy_state.0, move |manager| {
@@ -919,6 +957,15 @@ pub async fn auth_logout(
         }
         _ => unreachable!(),
     };
+    // 登出可能已成功、后续解绑失败：这个服务下各账号的快照照清。只能逐个删除的服务上面
+    // 直接报错，账号都还在，不清。
+    let per_account_only = matches!(
+        auth_provider,
+        AUTH_PROVIDER_WORKBUDDY_ACCOUNT | AUTH_PROVIDER_CODEBUDDY_OAUTH
+    );
+    if let Some(service) = quota_service(auth_provider).filter(|_| !per_account_only) {
+        quota::forget_service_accounts(&app_state.quota_store, service);
+    }
     crate::tray::schedule_tray_status_check(&app);
     result
 }
@@ -950,4 +997,65 @@ pub(crate) async fn logout_codex_oauth_with_switch_lock(
             format!("托管账号已登出，但 Codex 供应商解绑失败；请编辑供应商重新选择账号或切换供应商: {error}")
         })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 这个账号服务的账号是不是经授权中心的通用命令（`auth_remove_account` / `auth_logout`）
+    /// 删除、登出。不写 `_ =>`：加了账号服务要在这里表态，走这条路的还得进 `QUOTA_SERVICES`。
+    fn removed_through_auth_center(service: QuotaAccountService) -> bool {
+        match service {
+            QuotaAccountService::Codex
+            | QuotaAccountService::Claude
+            | QuotaAccountService::Xai
+            | QuotaAccountService::Agy
+            | QuotaAccountService::Copilot
+            | QuotaAccountService::Codebuddy
+            | QuotaAccountService::Workbuddy => true,
+            // 有自己的删除命令（`kimi_oauth_remove`），在那里清快照
+            QuotaAccountService::Kimi => false,
+        }
+    }
+
+    /// 删号 / 登出时要找得到账号在额度仓库里的服务，不然快照清不掉：授权中心认的每个服务
+    /// 都有映射，经授权中心删号的每个账号服务都被映射到，一一对应。
+    #[test]
+    fn auth_providers_and_quota_account_services_map_one_to_one() {
+        for (auth_provider, service) in QUOTA_SERVICES {
+            assert_eq!(
+                ensure_auth_provider(auth_provider).ok(),
+                Some(auth_provider),
+                "{auth_provider} is not an auth center provider"
+            );
+            assert_eq!(quota_service(auth_provider), Some(service));
+            assert!(removed_through_auth_center(service), "{service:?}");
+        }
+        for service in QuotaAccountService::ALL {
+            let mapped = QUOTA_SERVICES
+                .iter()
+                .filter(|(_, mapped)| *mapped == service)
+                .count();
+            assert_eq!(
+                mapped,
+                usize::from(removed_through_auth_center(service)),
+                "{service:?}: accounts removed through the auth center need exactly one \
+                 QUOTA_SERVICES row, or their snapshots outlive them"
+            );
+        }
+        // `ensure_auth_provider` 认的服务都在表里：它的报错文案之外没有别的清单，按源码数
+        let source = include_str!("auth.rs");
+        let accepted = source
+            .split("fn ensure_auth_provider")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("ensure_auth_provider body");
+        assert_eq!(
+            accepted.matches("=> Ok(AUTH_PROVIDER_").count(),
+            QUOTA_SERVICES.len(),
+            "ensure_auth_provider accepts a provider that has no QUOTA_SERVICES row"
+        );
+        assert_eq!(quota_service("unknown"), None);
+    }
 }

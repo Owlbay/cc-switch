@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ProviderCard } from "@/components/providers/ProviderCard";
 import type { Provider } from "@/types";
 import { createTestQueryClient } from "../utils/testQueryClient";
+import { seedResolvedCard } from "../utils/quotaSource";
 
 const claudeQuotaProps = vi.hoisted(() => vi.fn());
 const getClaudeDefaultPlan = vi.hoisted(() => vi.fn());
@@ -13,6 +14,7 @@ vi.mock("@/lib/api/subscription", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/api/subscription")>();
   return {
+    ...actual,
     subscriptionApi: { ...actual.subscriptionApi, getClaudeDefaultPlan },
   };
 });
@@ -22,14 +24,16 @@ vi.mock("@/components/providers/ProviderCardActions", () => ({
 }));
 vi.mock("@/components/ProviderIcon", () => ({ ProviderIcon: () => null }));
 vi.mock("@/components/UsageFooter", () => ({ default: () => null }));
-vi.mock("@/components/SubscriptionQuotaFooter", () => ({
-  default: () => <div>default-login-quota</div>,
-}));
-vi.mock("@/components/ClaudeAccountQuotaFooter", () => ({
-  default: (props: unknown) => {
-    claudeQuotaProps(props);
-    return <div>claude-account-quota</div>;
-  },
+vi.mock("@/components/quota/ProviderQuotaFooter", async () => ({
+  ProviderQuotaFooter: (
+    await import("../utils/quotaFooterMock")
+  ).quotaFooterByKind({
+    clientLogin: () => <div>default-login-quota</div>,
+    claudeAccount: (call) => {
+      claudeQuotaProps(call);
+      return <div>claude-account-quota</div>;
+    },
+  }),
 }));
 vi.mock("@/components/providers/forms/ClaudeOfficialSection", () => ({
   ClaudeBoundAccountLine: (props: { showPlan?: boolean }) => {
@@ -40,7 +44,8 @@ vi.mock("@/components/providers/forms/ClaudeOfficialSection", () => ({
 vi.mock("@/lib/query/failover", () => ({
   useProviderHealth: () => ({ data: undefined }),
 }));
-vi.mock("@/lib/query/queries", () => ({
+vi.mock("@/lib/query/queries", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/query/queries")>()),
   useUsageQuery: () => ({ data: undefined }),
 }));
 
@@ -69,8 +74,10 @@ const officialUsage = (enabled: boolean): Provider["meta"] => ({
 });
 
 function renderCard(provider: Provider, isCurrent = false) {
+  const queryClient = createTestQueryClient();
+  seedResolvedCard(queryClient, "claude", provider);
   return render(
-    <QueryClientProvider client={createTestQueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <ProviderCard
         provider={provider}
         appId="claude"

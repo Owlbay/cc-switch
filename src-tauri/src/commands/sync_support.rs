@@ -227,7 +227,7 @@ pub(crate) fn run_post_import_sync(app_state: &AppState) -> Result<(), AppError>
             failures.push(format!("runtime log level: {error}"));
         }
     }
-    app_state.usage_cache.invalidate_all();
+    app_state.quota_store.invalidate_all();
 
     if failures.is_empty() {
         Ok(())

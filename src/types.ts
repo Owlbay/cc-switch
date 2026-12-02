@@ -56,6 +56,7 @@ export interface EndpointCandidate {
 import type { AppId } from "./lib/api/types";
 import type { TemplateType } from "./config/constants";
 import type { Language } from "./i18n/languages";
+import type { QuotaFailureKind } from "./types/subscription";
 
 // 用量查询脚本配置
 export interface UsageScript {
@@ -115,6 +116,8 @@ export interface UsageResult {
   success: boolean;
   data?: UsageData[]; // 改为数组，支持返回多个套餐
   error?: string;
+  /** 没查到的原因类别，由后端取数处给出；成功时缺省 */
+  failureKind?: QuotaFailureKind | null;
 }
 
 export type AuthBindingSource = "provider_config" | "managed_account";
