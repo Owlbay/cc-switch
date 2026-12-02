@@ -45,6 +45,7 @@ import {
 } from "lucide-react";
 import { settingsApi, type AppId } from "@/lib/api";
 import { providersApi } from "@/lib/api/providers";
+import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
 import type { ToolInstallationOverview } from "@/lib/api/settings";
 import type { VisibleApps } from "@/types";
 import { DEFAULT_VISIBLE_APPS, orderAppIds } from "@/config/appConfig";
@@ -128,7 +129,11 @@ const ROW_BY_APP = Object.fromEntries([
   ...TOOL_NAMES.map((tool) => [TOOL_APP_IDS[tool], { kind: "tool", tool }]),
 ]) as Record<AppId, Row>;
 
-type RowSection = { key: string; title: string; rows: Row[] };
+type RowSection = {
+  key: "all" | "installed" | "notInstalled";
+  title: string;
+  rows: Row[];
+};
 
 const rowKey = (row: Row): AppId =>
   row.kind === "desktop"
@@ -203,7 +208,7 @@ export function AppsPage() {
   });
   const tableRef = useRef<HTMLDivElement>(null);
   const { data: desktopStatus, isPending: isDesktopStatusPending } = useQuery({
-    queryKey: ["claude-desktop-status"],
+    queryKey: CLAUDE_DESKTOP_STATUS_QUERY_KEY,
     queryFn: () => providersApi.getClaudeDesktopStatus(),
     staleTime: 30_000,
   });
@@ -466,7 +471,7 @@ export function AppsPage() {
     </div>
   );
 
-  const renderRow = (row: Row) =>
+  const renderRow = (row: Row, section: RowSection["key"]) =>
     row.kind === "zcode" ? (
       <AppRow
         key="zcode"
@@ -536,7 +541,12 @@ export function AppsPage() {
           }))
         }
         visibility={visibilitySwitch(TOOL_APP_IDS[row.tool])}
-        subRow={row.tool === "agy" ? agyDesktopSubRow : undefined}
+        subRow={
+          row.tool === "agy" &&
+          (section !== "installed" || agyDesktopStatus?.installed)
+            ? agyDesktopSubRow
+            : undefined
+        }
       />
     );
 
@@ -707,7 +717,7 @@ export function AppsPage() {
                     <div className="divide-y divide-border overflow-hidden rounded-panel border border-border bg-surface">
                       {section.rows.map((row) => (
                         <SortableAppRow key={rowKey(row)} id={rowKey(row)}>
-                          {renderRow(row)}
+                          {renderRow(row, section.key)}
                         </SortableAppRow>
                       ))}
                     </div>
@@ -715,7 +725,7 @@ export function AppsPage() {
                 </DndContext>
               ) : (
                 <div className="divide-y divide-border overflow-hidden rounded-panel border border-border bg-surface">
-                  {section.rows.map(renderRow)}
+                  {section.rows.map((row) => renderRow(row, section.key))}
                 </div>
               )}
             </section>

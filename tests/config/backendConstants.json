@@ -191,7 +191,19 @@
         "codex": false,
         "gemini": false,
         "grokbuild": false,
-        "agy": false
+        "opencode": false,
+        "openclaw": false,
+        "hermes": false,
+        "pi": false,
+        "mcode": false,
+        "kimi": false,
+        "dsh": false,
+        "agy": false,
+        "omp": false,
+        "copilot": false,
+        "workbuddy": false,
+        "codebuddy": false,
+        "zcode": false
       }
     },
     {
@@ -210,7 +222,19 @@
         "codex": true,
         "gemini": false,
         "grokbuild": true,
-        "agy": false
+        "opencode": false,
+        "openclaw": false,
+        "hermes": false,
+        "pi": false,
+        "mcode": false,
+        "kimi": false,
+        "dsh": false,
+        "agy": false,
+        "omp": false,
+        "copilot": false,
+        "workbuddy": false,
+        "codebuddy": false,
+        "zcode": false
       }
     },
     {
@@ -229,7 +253,19 @@
         "codex": true,
         "gemini": false,
         "grokbuild": true,
-        "agy": false
+        "opencode": false,
+        "openclaw": false,
+        "hermes": false,
+        "pi": false,
+        "mcode": false,
+        "kimi": false,
+        "dsh": false,
+        "agy": false,
+        "omp": false,
+        "copilot": false,
+        "workbuddy": false,
+        "codebuddy": false,
+        "zcode": false
       }
     },
     {
@@ -248,7 +284,19 @@
         "codex": true,
         "gemini": false,
         "grokbuild": true,
-        "agy": false
+        "opencode": false,
+        "openclaw": false,
+        "hermes": false,
+        "pi": false,
+        "mcode": false,
+        "kimi": false,
+        "dsh": false,
+        "agy": false,
+        "omp": false,
+        "copilot": false,
+        "workbuddy": false,
+        "codebuddy": false,
+        "zcode": false
       }
     },
     {
@@ -267,7 +315,19 @@
         "codex": true,
         "gemini": false,
         "grokbuild": true,
-        "agy": false
+        "opencode": false,
+        "openclaw": false,
+        "hermes": false,
+        "pi": false,
+        "mcode": false,
+        "kimi": false,
+        "dsh": false,
+        "agy": false,
+        "omp": false,
+        "copilot": false,
+        "workbuddy": false,
+        "codebuddy": false,
+        "zcode": false
       }
     },
     {
@@ -289,7 +349,19 @@
         "codex": true,
         "gemini": false,
         "grokbuild": true,
-        "agy": false
+        "opencode": false,
+        "openclaw": false,
+        "hermes": false,
+        "pi": false,
+        "mcode": false,
+        "kimi": false,
+        "dsh": false,
+        "agy": false,
+        "omp": false,
+        "copilot": false,
+        "workbuddy": false,
+        "codebuddy": false,
+        "zcode": false
       }
     },
     {
@@ -311,7 +383,19 @@
         "codex": false,
         "gemini": false,
         "grokbuild": false,
-        "agy": false
+        "opencode": false,
+        "openclaw": false,
+        "hermes": false,
+        "pi": false,
+        "mcode": false,
+        "kimi": false,
+        "dsh": false,
+        "agy": false,
+        "omp": false,
+        "copilot": false,
+        "workbuddy": false,
+        "codebuddy": false,
+        "zcode": false
       }
     },
     {
@@ -330,7 +414,19 @@
         "codex": false,
         "gemini": false,
         "grokbuild": false,
-        "agy": false
+        "opencode": false,
+        "openclaw": false,
+        "hermes": false,
+        "pi": false,
+        "mcode": false,
+        "kimi": false,
+        "dsh": false,
+        "agy": false,
+        "omp": false,
+        "copilot": false,
+        "workbuddy": false,
+        "codebuddy": false,
+        "zcode": false
       }
     },
     {
@@ -350,7 +446,19 @@
         "codex": false,
         "gemini": false,
         "grokbuild": false,
-        "agy": false
+        "opencode": false,
+        "openclaw": false,
+        "hermes": false,
+        "pi": false,
+        "mcode": false,
+        "kimi": false,
+        "dsh": false,
+        "agy": false,
+        "omp": false,
+        "copilot": false,
+        "workbuddy": false,
+        "codebuddy": false,
+        "zcode": false
       }
     }
   ],
@@ -550,8 +658,10 @@
       "geminiFlash",
       "geminiFlashLite",
       "premium",
-      "agyGemini",
-      "agyThirdParty",
+      "agyGeminiFiveHour",
+      "agyGeminiWeekly",
+      "agyThirdPartyFiveHour",
+      "agyThirdPartyWeekly",
       "agyArgon"
     ],
     "copilotItems": [

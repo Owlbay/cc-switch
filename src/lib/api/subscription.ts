@@ -148,8 +148,10 @@ export const QUOTA_TIER_GROUPS = [
   "geminiFlash",
   "geminiFlashLite",
   "premium",
-  "agyGemini",
-  "agyThirdParty",
+  "agyGeminiFiveHour",
+  "agyGeminiWeekly",
+  "agyThirdPartyFiveHour",
+  "agyThirdPartyWeekly",
   "agyArgon",
 ] as const;
 

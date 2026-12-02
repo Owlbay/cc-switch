@@ -1578,6 +1578,144 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
+    fn agy_quota(utilization: f64) -> SubscriptionQuota {
+        let mut quota = good("agy");
+        quota.tiers = vec![crate::services::subscription::QuotaTier {
+            name: "agy_gemini_five_hour".to_string(),
+            utilization,
+            resets_at: None,
+            used_value_usd: None,
+            max_value_usd: None,
+        }];
+        quota
+    }
+
+    fn utilization_of(raw: &QuotaRaw) -> Option<f64> {
+        Some(raw.as_subscription()?.tiers.first()?.utilization)
+    }
+
+    /// Antigravity 的 `/usage` 超时（取数报错、没有结果）和别的失败一样只挡 20 秒：这段
+    /// 时间里排队的、托盘悬停的请求不再起 agy；过了 20 秒就重查，托盘的 5 分钟窗口也不例外。
+    /// 查到之后在窗口内复用。（上游 #10232 的 `LAST_LIVE_QUERY` 缓存在这里由仓库承担。）
+    #[tokio::test]
+    async fn agy_timeouts_are_reused_for_twenty_seconds_even_within_the_tray_window() {
+        let store = QuotaStore::new();
+        let fetcher = Fetcher::new();
+        let key = QuotaSourceKey::account(QuotaAccountService::Agy, "alice");
+        let tray = tray_max_age(&key);
+        assert_eq!(tray, Duration::from_secs(300));
+        let timeout = "Antigravity quota query timed out";
+        let auto = |result| fetcher.run(&store, false, &key, tray, QuotaTrigger::Auto, result);
+
+        // 1. 超时在 20 秒内复用：不再起 agy，给出的还是那次超时
+        let first = auto(Err(QuotaFetchError::transient(timeout))).await;
+        assert_eq!(first.unwrap_err().message, timeout);
+        assert_eq!(fetcher.calls(), 1);
+
+        let cached_fail = auto(Ok(agy_quota(50.0).into())).await.unwrap();
+        assert!(!cached_fail.fetched && !cached_fail.raw.success());
+        assert_eq!(
+            classify(&cached_fail.raw),
+            Some(QuotaFailureKind::Transient)
+        );
+        assert_eq!(
+            cached_fail.raw.as_subscription().unwrap().error.as_deref(),
+            Some(timeout)
+        );
+        assert_eq!(fetcher.calls(), 1);
+
+        // 2. 过了 20 秒失败过期（托盘窗口是 300 秒也一样），重新查
+        store.put_error_at(
+            key.clone(),
+            &QuotaFetchError::transient(timeout),
+            now_millis() - 25_000,
+        );
+        let retried_fail = auto(Ok(SubscriptionQuota::error(
+            "agy",
+            CredentialStatus::Valid,
+            "failed".into(),
+        )
+        .into()))
+        .await
+        .unwrap();
+        assert!(retried_fail.fetched && !retried_fail.raw.success());
+        assert_eq!(fetcher.calls(), 2);
+
+        // 3. 查成功的写进仓库，25 秒后仍在 300 秒的复用窗口内
+        store.put_at(
+            key.clone(),
+            SubscriptionQuota::error("agy", CredentialStatus::Valid, "failed".into()).into(),
+            now_millis() - 25_000,
+        );
+        let ok = auto(Ok(agy_quota(35.0).into())).await.unwrap();
+        assert!(ok.fetched && ok.raw.success());
+        assert_eq!(fetcher.calls(), 3);
+
+        store.put_at(key.clone(), agy_quota(35.0).into(), now_millis() - 25_000);
+        let cached = auto(Ok(agy_quota(99.0).into())).await.unwrap();
+        assert!(!cached.fetched);
+        assert_eq!(utilization_of(&cached.raw), Some(35.0));
+        assert_eq!(fetcher.calls(), 3);
+    }
+
+    /// 手动刷新（上游 #10101 的 `force`）跳过仓库里刚记下的失败和成功，自动触发照常复用。
+    #[tokio::test]
+    async fn agy_manual_refresh_bypasses_cached_failure_and_success_while_auto_reuses() {
+        let store = QuotaStore::new();
+        let fetcher = Fetcher::new();
+        let key = QuotaSourceKey::account(QuotaAccountService::Agy, "alice");
+        let tray = tray_max_age(&key);
+        let run = |trigger, result| {
+            let max_age = match trigger {
+                QuotaTrigger::Manual => interactive_max_age(&key, trigger),
+                QuotaTrigger::Auto => tray,
+            };
+            fetcher.run(&store, false, &key, max_age, trigger, result)
+        };
+
+        // 1. 记下一次失败
+        let fail = run(
+            QuotaTrigger::Auto,
+            Ok(SubscriptionQuota::not_found("agy").into()),
+        )
+        .await
+        .unwrap();
+        assert!(!fail.raw.success());
+        assert_eq!(fetcher.calls(), 1);
+
+        // 自动触发在 20 秒内仍复用失败
+        let reused_fail = run(QuotaTrigger::Auto, Ok(agy_quota(10.0).into()))
+            .await
+            .unwrap();
+        assert!(!reused_fail.raw.success());
+        assert_eq!(fetcher.calls(), 1);
+
+        // 手动刷新跳过失败，并把最新的成功结果写回仓库
+        let forced_ok = run(QuotaTrigger::Manual, Ok(agy_quota(20.0).into()))
+            .await
+            .unwrap();
+        assert!(forced_ok.fetched && forced_ok.raw.success());
+        assert_eq!(utilization_of(&forced_ok.raw), Some(20.0));
+        assert_eq!(forced_ok.written, vec![key.clone()]);
+        assert_eq!(fetcher.calls(), 2);
+
+        // 自动触发复用刚写回的成功结果
+        let reused_ok = run(QuotaTrigger::Auto, Ok(agy_quota(80.0).into()))
+            .await
+            .unwrap();
+        assert_eq!(utilization_of(&reused_ok.raw), Some(20.0));
+        assert!(!reused_ok.fetched && reused_ok.written.is_empty());
+        assert_eq!(fetcher.calls(), 2);
+
+        // 手动刷新同样跳过成功的结果
+        let forced_refresh = run(QuotaTrigger::Manual, Ok(agy_quota(45.0).into()))
+            .await
+            .unwrap();
+        assert_eq!(utilization_of(&forced_refresh.raw), Some(45.0));
+        assert!(forced_refresh.fetched);
+        assert_eq!(fetcher.calls(), 3);
+    }
+
     /// 各触发方的时效：手动一律为零；自动的只有 Antigravity 和 CodeBuddy / WorkBuddy 有复用
     /// 窗口；托盘悬停 10 秒，Antigravity 5 分钟。
     #[test]

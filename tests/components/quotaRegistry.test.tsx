@@ -14,6 +14,7 @@ import {
 } from "@/components/quota/quotaRegistry";
 import { AccountQuota } from "@/components/settings/auth/AccountQuota";
 import type { QuotaAccountService, QuotaDisplay } from "@/lib/api/subscription";
+import { invalidateManagedAuthQuotaCaches } from "@/lib/query/subscription";
 import type { AppId } from "@/lib/api/types";
 import backend from "../config/backendConstants.json";
 import { server } from "../msw/server";
@@ -453,4 +454,35 @@ describe("quota registry", () => {
       isRefreshableAccountQuota(["workbuddy-account-quota", null], client),
     ).toBe(false);
   });
+
+  // 授权中心移除账号、登出、换默认账号后清的额度缓存（`invalidateManagedAuthQuotaCaches`）
+  // 按键前缀找：和登记表里各服务声明的键对不上时，这些操作之后界面还留着旧账号的额度
+  it.each([
+    ["codex_oauth", "codex"],
+    ["github_copilot", "copilot"],
+    ["xai_oauth", "xai"],
+    ["claude_official", "claude"],
+    ["codebuddy_oauth", "codebuddy"],
+    ["agy_oauth", "agy"],
+  ] as const)(
+    "clears %s account quota caches under the registered key",
+    async (authProvider, service) => {
+      const account = accountQuotaRegistration(service)!.account;
+      const key = [
+        ...account.keyPrefix,
+        "acc",
+        ...(account.keySuffix?.("zh") ?? []),
+      ];
+      for (const options of [{ accountId: "acc" }, { allAccounts: true }]) {
+        const client = createTestQueryClient();
+        client.setQueryData(key, subscriptionQuota);
+        await invalidateManagedAuthQuotaCaches(client, authProvider, options);
+        expect(
+          client.getQueryData(key),
+          JSON.stringify(options),
+        ).toBeUndefined();
+        client.clear();
+      }
+    },
+  );
 });

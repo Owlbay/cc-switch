@@ -13,6 +13,7 @@ import { createInstance } from "i18next";
 import { I18nextProvider, initReactI18next } from "react-i18next";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountQuota } from "@/components/settings/auth/AccountQuota";
+import { ProviderQuotaFooter } from "@/components/quota/ProviderQuotaFooter";
 import { RefreshAllQuotaButton } from "@/components/settings/auth/RefreshAllQuotaButton";
 import {
   agyAuthStatusQuery,
@@ -21,6 +22,7 @@ import {
 } from "@/lib/query/subscription";
 import type { SubscriptionQuota } from "@/types/subscription";
 import zh from "@/i18n/locales/zh.json";
+import { quotaSource } from "../utils/quotaSource";
 
 const mocks = vi.hoisted(() => ({
   getAgyAccountQuota: vi.fn(),
@@ -685,5 +687,136 @@ describe("AgyAccountQuota", () => {
     expect(await screen.findByText("a-loaded/b-idle")).toBeInTheDocument();
     expect(mocks.getAgyAccountQuota).toHaveBeenCalledTimes(1);
     expect(mocks.getAgyAccountQuota).toHaveBeenCalledWith("a", "manual");
+  });
+
+  it("shows failed state with retry button for current account not_found and recovers with force refresh", async () => {
+    mocks.getSettings.mockResolvedValue({});
+    let resolveRetry!: (quota: SubscriptionQuota) => void;
+    mocks.getAgyAccountQuota
+      .mockResolvedValueOnce(NOT_FOUND_QUOTA)
+      .mockImplementationOnce(
+        () =>
+          new Promise<SubscriptionQuota>((resolve) => {
+            resolveRetry = resolve;
+          }),
+      );
+
+    render(<AgyAccountQuota accountId="a" login="a@example.com" isCurrent />, {
+      wrapper: wrapperFor(newClient()),
+    });
+
+    expect(
+      await screen.findByText(zh.authCenter.agy.quotaNotFound),
+    ).toBeInTheDocument();
+    expect(screen.getByText(zh.quota.failed)).toBeInTheDocument();
+    expect(mocks.getAgyAccountQuota).toHaveBeenCalledWith("a", "auto");
+
+    const refreshButton = screen.getByRole("button", {
+      name: "刷新 a@example.com 的额度",
+    });
+    expect(refreshButton).toHaveAttribute("aria-disabled", "false");
+
+    fireEvent.click(refreshButton);
+    await waitFor(() =>
+      expect(refreshButton).toHaveAttribute("aria-busy", "true"),
+    );
+    expect(screen.getByText(zh.authCenter.quota.loading)).toBeInTheDocument();
+    expect(mocks.getAgyAccountQuota).toHaveBeenNthCalledWith(2, "a", "manual");
+
+    resolveRetry(
+      makeQuota({
+        tiers: [
+          { name: "agy_gemini_five_hour", utilization: 25, resetsAt: null },
+        ],
+      }),
+    );
+    expect(await screen.findByText("剩余 75%")).toBeInTheDocument();
+  });
+
+  it("passes force=false on automatic queries and force=true only on manual refetch", async () => {
+    mocks.getSettings.mockResolvedValue({});
+    mocks.getAgyAccountQuota.mockResolvedValue(makeQuota());
+
+    let latestRefetch!: () => Promise<unknown>;
+    function Observer() {
+      const q = useAgyAccountQuota("a");
+      latestRefetch = q.refetch;
+      return <span>{q.data?.success ? "ok" : "idle"}</span>;
+    }
+
+    const client = newClient();
+    render(<Observer />, { wrapper: wrapperFor(client) });
+
+    expect(await screen.findByText("ok")).toBeInTheDocument();
+    expect(mocks.getAgyAccountQuota).toHaveBeenNthCalledWith(1, "a", "auto");
+
+    await act(async () => {
+      await latestRefetch();
+    });
+    expect(mocks.getAgyAccountQuota).toHaveBeenNthCalledWith(2, "a", "manual");
+
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["agy_oauth", "quota", "a"] });
+    });
+    await waitFor(() =>
+      expect(mocks.getAgyAccountQuota).toHaveBeenCalledTimes(3),
+    );
+    expect(mocks.getAgyAccountQuota).toHaveBeenNthCalledWith(3, "a", "auto");
+  });
+
+  it("syncs the Antigravity card footer's auth status and quota on window focus", async () => {
+    mocks.getSettings.mockResolvedValue({});
+    mocks.authGetStatus
+      .mockResolvedValueOnce({
+        provider: "agy_oauth",
+        authenticated: true,
+        default_account_id: "a",
+        accounts: [],
+      })
+      .mockResolvedValueOnce({
+        provider: "agy_oauth",
+        authenticated: true,
+        default_account_id: "b",
+        accounts: [],
+      });
+    mocks.getAgyAccountQuota
+      .mockResolvedValueOnce(NOT_FOUND_QUOTA)
+      .mockResolvedValueOnce(
+        makeQuota({
+          tiers: [
+            { name: "agy_gemini_five_hour", utilization: 20, resetsAt: null },
+          ],
+        }),
+      );
+
+    const client = newClient();
+    // 绑了账号的 Antigravity 官方卡的额度区：登记表里 `agyAccount` 这一条经通用额度区画出来
+    render(
+      <ProviderQuotaFooter
+        appId="agy"
+        provider={{ id: "agy-card", name: "Antigravity", settingsConfig: {} }}
+        source={quotaSource({ kind: "agyAccount", accountId: "b" }, 5)}
+        isCurrent
+      />,
+      { wrapper: wrapperFor(client) },
+    );
+
+    await waitFor(() =>
+      expect(mocks.authGetStatus).toHaveBeenCalledWith("agy_oauth"),
+    );
+    await waitFor(() =>
+      expect(mocks.getAgyAccountQuota).toHaveBeenCalledWith("b", "auto"),
+    );
+    // 卡片上档名并在这一行里（「Gemini 剩余 80%」，数值单独上色），按悬停说明找
+    expect(screen.queryByTitle(/剩余 80%/)).not.toBeInTheDocument();
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    expect(await screen.findByTitle(/Gemini 剩余 80%/)).toBeInTheDocument();
+    expect(mocks.authGetStatus).toHaveBeenCalledTimes(2);
+    expect(mocks.getAgyAccountQuota).toHaveBeenCalledTimes(2);
+    expect(mocks.getAgyAccountQuota).toHaveBeenLastCalledWith("b", "auto");
   });
 });

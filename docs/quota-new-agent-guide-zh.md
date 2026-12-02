@@ -56,6 +56,8 @@
 
 导入调度、统计里的来源标签、用量页的应用筛选、请求日志里的显示名都从这两张表派生，不用再改清单。
 
+同一个应用还有第二处本地数据（CodeBuddy 的 IDE 插件和 CLI 分开存）时不另占一行应用：再写一个导入器（`session_usage_codebuddy_ide.rs`），在 `session_importer` 开头的 `extra` 里给这个应用加一条 `(步骤名, 导入函数)`。它的记录写同一个 `app_type` 和占位供应商名，只是 `data_source` 不同；步骤名只出现在同步失败的报错里。
+
 ## 额度：先判断走哪条路
 
 | 情况 | 走哪条 | 要写展示代码吗 |
@@ -87,7 +89,7 @@
 | `src/config/appSpecs.ts` | `officialSubscription: true` | `tests/config/appSpecs.test.ts` |
 | `tests/config/appSpecs.json` | 用上面的命令重新生成 | `app_specs_match_shared_fixture` |
 
-身份和来源解析都不用改：`identify` 对官方卡给出 `official: true`、用量模板 `officialSubscription`，`resolve` 对开了官方订阅额度的官方卡返回 `ClientLogin`。卡片上的“配置用量查询”入口、用量配置弹窗里的“官方订阅额度”模板和“测试”（查客户端登录）都跟着身份走，前端不用改。应用在 `TRAY_APPS` 里的话托盘也直接可用。
+身份和来源解析都不用改：`identify` 对官方卡给出 `official: true`、用量模板 `officialSubscription`，`resolve` 对开了官方订阅额度的官方卡返回 `ClientLogin`。卡片上的“配置用量查询”入口、用量配置弹窗里的“官方订阅额度”模板和“测试”（查客户端登录）都跟着身份走，前端不用改。托盘列出全部应用，切换式应用（`AppSpec.additive` 为 `false`）在用的那张卡的额度托盘直接可用。
 
 没人拦、要自己记得的两处：
 
@@ -185,7 +187,7 @@ claudeAccount: withAccount("claudeAccount", {
 | `src-tauri/src/services/quota/refresh.rs` | `shape_name` 加一条（事件里的 `kind`） | 编译器 |
 | `src-tauri/src/services/quota/fetch.rs` | 取数函数返回新类型、报错带类别（Copilot 是 `fetch_copilot` 和 `copilot_usage_failure`） | 编译器 |
 | `src-tauri/src/services/quota/view.rs` | 展示模型认这种形状：`lines_of` 的 `match raw` 加一条，把结果转成额度行（Copilot 是 `copilot_lines`，三项各一行）；`plan_name`、`queried_at`、`failure_message` 各补一条。现有的行主体 / 数值种类不够用时给 `QuotaLineSubject` / `QuotaLineValue` 加成员（见“展示模型”一节）。失败不用管：统一读条目上的失败类别 | 编译器（这几个 `match` 都没有 `_ =>`） |
-| `src-tauri/src/tray.rs` | 进托盘的：`localized_line` 给新的行主体加一条，写成文字（Copilot 只画 Credits 一行）；不进托盘的形状加进 `localized_view` 开头“不在托盘里”的那一条 | **没人拦**：`localized_line` 末尾有 `_ => None`，漏了就是托盘不画这一行 |
+| `src-tauri/src/tray.rs` | 托盘要画的：`localized_line` 给新的行主体加一条，写成文字（Copilot 只画 Credits 一行）；托盘不画的形状加进 `localized_view` 开头“托盘不画”的那一条（现在是 CodeBuddy、WorkBuddy） | **没人拦**：`localized_line` 末尾有 `_ => None`，漏了就是托盘不画这一行 |
 | `src-tauri/src/services/quota/mod.rs` | 测试里的 `QUOTA_VALUES` 加上 `"<新类型>>"`，别的文件自己攒一个这种类型的 map 时才拦得住 | **没人拦** |
 | `src-tauri/src/frontend_parity_tests.rs` | `quota_enums::shapes` 加一项；给展示模型加了行主体 / 数值 / 档位分组的成员时，`line_subjects`、`line_values`、`tier_groups` 也各加一项。重新生成 `backendConstants.json` | 编译器；夹具没重新生成：`backend_constants_match_shared_fixture` |
 | `src-tauri/src/commands/` 下的额度命令 | 结果用 `into_<形状>()` 取。Copilot 的两条命令（`copilot_get_usage`、`copilot_get_usage_for_account`）只返回原始用量本身，没查到一律报错 | 同捷径二 |
@@ -233,8 +235,8 @@ QuotaPresentation
 - 没登录 / 读不到凭据是 `hidden`；其余失败是 `failed`，带着类别和取数处给的报错原文（不翻译）。
 - 瞬时失败后上一次成功的结果在 `KEEP_LAST_GOOD_MS` 内照常给行，标 `stale`；过了窗口、或从没成功过是 `failed`。
 - 查成功但一行都画不出来（档名都不认识、当前计划不含）是 `hidden`。
-- 档位行按组的顺序排（`TIER_GROUPS`），同组的每一档都给，用得最多的那一档标 `groupWorst`。位置紧的展示面每组只画这一档（托盘就是这样），逐档列出的展示面不用看它。
-- 模型里没有文案：档名、“剩余 / 已用”、金额怎么写、重置时间怎么写都是展示面自己的事。托盘的写法在 `tray.rs` 的 `localized_view` / `localized_line` 和 `TrayTexts`。
+- 档位行按组的顺序排（`TIER_GROUPS`），同组的每一档都给，用得最多的那一档标 `groupWorst`。位置紧的展示面每组只画这一档（托盘就是这样），逐档列出的展示面不用看它。要让某几档在托盘上各占一行，就让它们各自成组：Antigravity 的 Gemini 5 小时 / 每周、Claude 5 小时 / 每周、Argon 每周是五个组，周限不会被同模型的 5 小时档挤掉。
+- 模型里没有文案：档名、“剩余 / 已用”、金额怎么写、重置时间怎么写都是展示面自己的事。托盘的写法在 `tray.rs` 的 `localized_view` / `localized_line` 和 `TrayTexts`；托盘面板每行前面的短档名（`5h`、`7d`、`Gemini 5h`）在同文件的 `tier_short_label`，加了档位分组要在 `tier_label` 和它两处各补一条（`match` 没有 `_`，编译器会拦）。
 
 怎么拿：
 
@@ -245,9 +247,12 @@ QuotaPresentation
 
 ## 托盘
 
-托盘只列 `src-tauri/src/tray.rs` 里 `TRAY_APPS` 的应用，是产品范围。新应用不进托盘就不用改。
+托盘列出全部应用（`src-tauri/src/tray.rs` 的 `TRAY_APPS` 就是 `AppType::ALL`，新应用自动进托盘；应用页里隐藏的不列）。两类应用在托盘上不一样：
 
-要进托盘时：把应用加进 `TRAY_APPS`；归一成 `SubscriptionQuota` 的、脚本结果直接可用（展示模型已经把它们转成档位行和余额行，托盘的 `localized_line` 认这些行）；特殊形状见上面“特殊形状”一表里 `view.rs` 和 `tray.rs` 那两行。没查到时写什么不按形状分：`localized_view` 读展示模型里的失败类别（没登录不说话，登录过期、令牌待刷新各有一句，其余写“额度查询失败”）。需要新文案的硬编码在 `tray.rs` 的 `TrayTexts`，每种语言都要写。托盘不解释原始结果的形状：`tray.rs` 里不出现 `QuotaRaw`。账号名见捷径二末尾的 `TrayAccountLabels`；托盘不自己判断卡是谁的（读绑定账号、认官方卡、认 Copilot 卡都在 `provider_identity.rs`）。
+- 切换式应用（`AppSpec.additive` 为 `false`）有“在用的那张卡”：应用行写它的额度，悬停时替它刷新（`refresh_all_usage_in_tray`）。
+- 累加式应用没有“在用的那张卡”（`has_current_provider`）：应用行只写已添加几家，子菜单点一家是添加（只加不减），悬停不替它查额度。启动卡、官方登录卡不是一份模型配置，点了只跳到应用页——哪些卡算这种在 `provider_identity.rs` 的 `opens_app_page`，托盘不自己比 category。托盘面板的子行照常按卡读仓库里的额度。
+
+额度这一侧：归一成 `SubscriptionQuota` 的、脚本结果直接可用（展示模型已经把它们转成档位行和余额行，托盘的 `localized_line` 认这些行）；特殊形状见上面“特殊形状”一表里 `view.rs` 和 `tray.rs` 那两行。没查到时写什么不按形状分：`localized_view` 读展示模型里的失败类别（没登录不说话，登录过期、令牌待刷新各有一句，其余写“额度查询失败”）。需要新文案的硬编码在 `tray.rs` 的 `TrayTexts`，每种语言都要写。托盘不解释原始结果的形状：`tray.rs` 里不出现 `QuotaRaw`。账号名见捷径二末尾的 `TrayAccountLabels`；托盘不自己判断卡是谁的（读绑定账号、认官方卡、认 Copilot 卡都在 `provider_identity.rs`）。
 
 托盘面板弹出时只替不在用的卡补查两类来源：按供应商存的（余额、套餐、脚本）和 Copilot 账号（`QuotaSource::panel_refresh_minutes`）。别的账号额度由它们自己的卡片查，面板只读仓库。
 

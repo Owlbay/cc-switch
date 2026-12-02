@@ -354,15 +354,30 @@ mod quota_enums {
             GeminiFlash,
             GeminiFlashLite,
             Premium,
-            AgyGemini,
-            AgyThirdParty,
+            AgyGeminiFiveHour,
+            AgyGeminiWeekly,
+            AgyThirdPartyFiveHour,
+            AgyThirdPartyWeekly,
             AgyArgon,
         ];
         for group in &all {
             match group {
-                FiveHour | Weekly | Fable | Monthly | KimiMonthlyTotal | KimiMonthlyCode
-                | Credits | GeminiPro | GeminiFlash | GeminiFlashLite | Premium | AgyGemini
-                | AgyThirdParty | AgyArgon => {}
+                FiveHour
+                | Weekly
+                | Fable
+                | Monthly
+                | KimiMonthlyTotal
+                | KimiMonthlyCode
+                | Credits
+                | GeminiPro
+                | GeminiFlash
+                | GeminiFlashLite
+                | Premium
+                | AgyGeminiFiveHour
+                | AgyGeminiWeekly
+                | AgyThirdPartyFiveHour
+                | AgyThirdPartyWeekly
+                | AgyArgon => {}
             }
         }
         all

@@ -40,9 +40,12 @@ pub enum TierGroup {
     GeminiFlash,
     GeminiFlashLite,
     Premium,
-    /// Antigravity：Gemini 一组（5 小时 + 每周）、Claude 和 GPT 共用一组、Pro 档另有 Argon 每周
-    AgyGemini,
-    AgyThirdParty,
+    /// Antigravity：Gemini、Claude/GPT（共用额度）各有 5 小时和每周两档，Pro 档另有 Argon 每周。
+    /// 每档自成一组、各画一行，同主界面卡片（曾按模型合成一组、只画用得多的那档，周限就看不到了）。
+    AgyGeminiFiveHour,
+    AgyGeminiWeekly,
+    AgyThirdPartyFiveHour,
+    AgyThirdPartyWeekly,
     AgyArgon,
 }
 
@@ -70,18 +73,20 @@ const TIER_GROUPS: &[(TierGroup, &[&str])] = {
         (TierGroup::GeminiFlashLite, &[s::TIER_GEMINI_FLASH_LITE]),
         (TierGroup::Premium, &["premium"]),
         (
-            TierGroup::AgyGemini,
-            &[
-                crate::services::subscription_agy::TIER_AGY_GEMINI_FIVE_HOUR,
-                crate::services::subscription_agy::TIER_AGY_GEMINI_WEEKLY,
-            ],
+            TierGroup::AgyGeminiFiveHour,
+            &[crate::services::subscription_agy::TIER_AGY_GEMINI_FIVE_HOUR],
         ),
         (
-            TierGroup::AgyThirdParty,
-            &[
-                crate::services::subscription_agy::TIER_AGY_THIRD_PARTY_FIVE_HOUR,
-                crate::services::subscription_agy::TIER_AGY_THIRD_PARTY_WEEKLY,
-            ],
+            TierGroup::AgyGeminiWeekly,
+            &[crate::services::subscription_agy::TIER_AGY_GEMINI_WEEKLY],
+        ),
+        (
+            TierGroup::AgyThirdPartyFiveHour,
+            &[crate::services::subscription_agy::TIER_AGY_THIRD_PARTY_FIVE_HOUR],
+        ),
+        (
+            TierGroup::AgyThirdPartyWeekly,
+            &[crate::services::subscription_agy::TIER_AGY_THIRD_PARTY_WEEKLY],
         ),
         (
             TierGroup::AgyArgon,

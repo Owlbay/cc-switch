@@ -378,6 +378,20 @@ pub(crate) fn is_official_account(app: &AppType, provider: &Provider) -> bool {
         || (*app == AppType::Codex && crate::proxy::providers::is_codex_official_provider(provider))
 }
 
+/// 累加式应用里要到应用页操作的卡（启动卡、官方登录卡）：它们不是一份模型配置，托盘不能
+/// 把它「添加」进客户端的配置，点了只跳到应用页。
+pub(crate) fn opens_app_page(app: &AppType, provider: &Provider) -> bool {
+    match app {
+        AppType::Copilot => {
+            provider.has_official_category()
+                || !crate::copilot_config::is_byok_settings(&provider.settings_config)
+        }
+        AppType::WorkBuddy => crate::workbuddy_config::is_official_provider(provider),
+        AppType::Codebuddy => crate::codebuddy_config::is_official_provider(provider),
+        _ => false,
+    }
+}
+
 /// 这张卡的身份。
 ///
 /// `kind` / `account` 说的是副标题写什么。几条规则都对得上的卡按下面的先后取一种：

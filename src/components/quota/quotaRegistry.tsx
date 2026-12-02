@@ -14,11 +14,7 @@ import type {
   QuotaAccountService,
   QuotaDisplay as QuotaSourceDisplay,
 } from "@/lib/api/subscription";
-import {
-  authGetStatus,
-  type ManagedAuthProvider,
-  type ManagedAuthStatus,
-} from "@/lib/api/auth";
+import type { ManagedAuthProvider, ManagedAuthStatus } from "@/lib/api/auth";
 import { kimiOAuthApi } from "@/lib/api/kimiOAuth";
 import { toast } from "@/lib/toast";
 import { useQuotaPlansByKey, type PlanPicker } from "@/lib/query/accountPlans";
@@ -51,7 +47,9 @@ import {
   useKimiAccountQuota,
   useSubscriptionQuota,
   useXaiOauthQuotaByAccountId,
+  syncAgyLoginOnWindowFocus,
 } from "@/lib/query/subscription";
+import { subscribeWindowFocus } from "@/lib/windowActivity";
 import type { SubscriptionQuota } from "@/types/subscription";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import CopilotCliQuotaFooter from "@/components/CopilotCliQuotaFooter";
@@ -304,12 +302,15 @@ const accountQuery =
 function useAgyCardQuota(args: QuotaCardArgs<"agyAccount">) {
   const { t } = useTranslation();
   const accountId = args.display.accountId;
+  const queryClient = useQueryClient();
   // 和授权中心共用同一份账号状态缓存：default_account_id 就是 agy 现在登着的号
-  const { data: authStatus } = useQuery<ManagedAuthStatus>({
-    queryKey: ["managed-auth-status", "agy_oauth"],
-    queryFn: () => authGetStatus("agy_oauth"),
-    staleTime: 30000,
-  });
+  const { data: authStatus } = useQuery(agyAuthStatusQuery);
+  // agy 的登录可能在外部终端被换掉：回到窗口时重读，换了号就清掉旧的 not_found 并重查
+  useEffect(
+    () =>
+      subscribeWindowFocus(() => void syncAgyLoginOnWindowFocus(queryClient)),
+    [queryClient],
+  );
   const notCurrent =
     authStatus != null && authStatus.default_account_id !== accountId;
   const query = useAgyAccountQuota(accountId, autoQueryOptions(args));
@@ -328,6 +329,29 @@ function useAgyCardQuota(args: QuotaCardArgs<"agyAccount">) {
       }
       return result;
     },
+  };
+}
+
+/**
+ * 授权中心里 agy 当前登着的 Antigravity 账号。查到「没有凭据」（没找到 agy、查的那一刻登录
+ * 变了）时这一列不能整块隐藏，否则 ↻ 也跟着没了：写成查询失败并留着重试；重试期间按加载中
+ * 显示，不闪一下失败。
+ */
+function useAgyActiveAccountQuota(
+  accountId: string,
+): QuotaQueryState<SubscriptionQuota> {
+  const { t } = useTranslation();
+  const state = quotaState(useAgyAccountQuota(accountId, ACCOUNT_QUERY));
+  if (state.data?.credentialStatus !== "not_found") return state;
+  return {
+    ...state,
+    data: undefined,
+    queriedAt: null,
+    failure: state.loading
+      ? undefined
+      : t("authCenter.agy.quotaNotFound", {
+          defaultValue: "未检测到 agy 或登录状态已变化，请重试。",
+        }),
   };
 }
 
@@ -635,7 +659,7 @@ export const QUOTA_REGISTRY = {
     ),
     account: {
       keyPrefix: ["agy_oauth", "quota"],
-      useQuota: accountQuery(useAgyAccountQuota),
+      useQuota: useAgyActiveAccountQuota,
       useInactiveQuota: useAgyInactiveAccountQuota,
       // 登录状态已知时，非当前号直接跳过，免得多读钥匙串
       refreshable: (queryClient, accountId) => {

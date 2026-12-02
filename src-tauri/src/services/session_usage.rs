@@ -147,6 +147,10 @@ pub(crate) struct SessionImporter {
     /// 不能改；各导入器自己写入同样的字面量，这里只用来把它映射成可读的供应商名。
     pub provider_placeholder: &'static str,
     sync: SyncFn,
+    /// 同一个应用的其它本地数据来源（例如 CodeBuddy 的 IDE 插件，和 CLI 分开存）。
+    /// 它们的记录归到同一个应用、同一个占位供应商名下，只是各自一个导入步骤；
+    /// 名字只出现在同步失败的报错里。
+    extra: &'static [SyncStep],
 }
 
 /// 每个应用的会话日志导入器，没有的是 `None`。不要加 `_ =>` 分支：新增应用必须在这里
@@ -154,6 +158,13 @@ pub(crate) struct SessionImporter {
 /// 导入调度（[`sync_all_unlocked`]）和统计里的占位供应商名都从这里派生，不要另建清单。
 pub(crate) fn session_importer(app: &AppType) -> Option<SessionImporter> {
     use crate::services as s;
+    let extra: &'static [SyncStep] = match app {
+        AppType::Codebuddy => &[(
+            "CodeBuddy IDE",
+            s::session_usage_codebuddy_ide::sync_codebuddy_ide_usage,
+        )],
+        _ => &[],
+    };
     let (provider_placeholder, sync): (&'static str, SyncFn) = match app {
         AppType::Claude => ("_session", sync_claude_session_logs),
         AppType::Codex => (
@@ -208,6 +219,7 @@ pub(crate) fn session_importer(app: &AppType) -> Option<SessionImporter> {
     Some(SessionImporter {
         provider_placeholder,
         sync,
+        extra,
     })
 }
 
@@ -216,7 +228,10 @@ pub(crate) fn session_importer(app: &AppType) -> Option<SessionImporter> {
 pub fn sync_all_unlocked(db: &Database) -> SessionSyncResult {
     // 导入步骤按应用表的默认顺序排；各步并行跑，顺序只决定错误信息的先后
     let steps: Vec<SyncStep> = AppType::all()
-        .filter_map(|app| Some((app.display_name(), session_importer(&app)?.sync)))
+        .filter_map(|app| Some((app.display_name(), session_importer(&app)?)))
+        .flat_map(|(name, importer)| {
+            std::iter::once((name, importer.sync)).chain(importer.extra.iter().copied())
+        })
         .collect();
     let result = run_sync_steps(db, &steps);
     notify_sync_result(&result);
