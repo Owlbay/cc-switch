@@ -2,6 +2,7 @@
 //!
 //! 提供提示词（Prompt）的 CRUD 操作。
 
+use crate::app_config::AppType;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::prompt::Prompt;
@@ -10,7 +11,7 @@ use rusqlite::params;
 
 impl Database {
     /// 获取指定应用类型的所有提示词
-    pub fn get_prompts(&self, app_type: &str) -> Result<IndexMap<String, Prompt>, AppError> {
+    pub fn get_prompts(&self, app_type: &AppType) -> Result<IndexMap<String, Prompt>, AppError> {
         let conn = lock_conn!(self.conn);
         let mut stmt = conn
             .prepare(
@@ -21,7 +22,7 @@ impl Database {
             .map_err(|e| AppError::Database(e.to_string()))?;
 
         let prompt_iter = stmt
-            .query_map(params![app_type], |row| {
+            .query_map(params![app_type.as_str()], |row| {
                 let id: String = row.get(0)?;
                 let name: String = row.get(1)?;
                 let content: String = row.get(2)?;
@@ -54,7 +55,7 @@ impl Database {
     }
 
     /// 保存提示词
-    pub fn save_prompt(&self, app_type: &str, prompt: &Prompt) -> Result<(), AppError> {
+    pub fn save_prompt(&self, app_type: &AppType, prompt: &Prompt) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
         conn.execute(
             "INSERT OR REPLACE INTO prompts (
@@ -62,7 +63,7 @@ impl Database {
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 prompt.id,
-                app_type,
+                app_type.as_str(),
                 prompt.name,
                 prompt.content,
                 prompt.description,
@@ -108,11 +109,11 @@ impl Database {
     }
 
     /// 删除提示词
-    pub fn delete_prompt(&self, app_type: &str, id: &str) -> Result<(), AppError> {
+    pub fn delete_prompt(&self, app_type: &AppType, id: &str) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
         conn.execute(
             "DELETE FROM prompts WHERE id = ?1 AND app_type = ?2",
-            params![id, app_type],
+            params![id, app_type.as_str()],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(())

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use tauri::Manager;
 
+use crate::app_config::AppType;
 use crate::database::Database;
 use crate::provider::{Provider, UniversalProvider};
 use crate::services::model_pricing::ModelPricingInfo;
@@ -78,9 +79,11 @@ fn startup_database_commands_yield_during_session_sync_contention() {
         serde_json::json!({}),
         None,
     );
-    db.save_provider("opencode", &provider).unwrap();
-    db.save_provider("claude", &provider).unwrap();
-    db.set_current_provider("claude", &provider.id).unwrap();
+    db.save_provider(&AppType::OpenCode, &provider).unwrap();
+    for app in [AppType::Claude, AppType::Codex] {
+        db.save_provider(&app, &provider).unwrap();
+        db.set_current_provider(&app, &provider.id).unwrap();
+    }
     let app = tauri::test::mock_builder()
         .manage(AppState::new(db.clone()))
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
@@ -96,7 +99,9 @@ fn startup_database_commands_yield_during_session_sync_contention() {
     let providers = query!(get_providers, "opencode".into());
     assert_eq!(providers[&provider.id].name, provider.name);
     assert_eq!(query!(get_current_provider, "claude".into()), provider.id);
-    let mode = query!(get_app_mode, "claude".into());
+    // Another app than above: the current provider is cached per app, and a cached
+    // read never waits for the connection.
+    let mode = query!(get_app_mode, "codex".into());
     assert_eq!(mode.mode, "direct");
     assert_eq!(mode.direct_provider_id, Some(provider.id));
     assert!(query!(list_profiles).profiles.is_empty());
@@ -166,7 +171,7 @@ fn startup_database_commands_yield_during_session_sync_contention() {
         }),
         None,
     );
-    db.save_provider("kimi", &kimi).unwrap();
+    db.save_provider(&AppType::Kimi, &kimi).unwrap();
     query!(add_provider_to_live_config, "kimi".into(), kimi.id.clone());
     query!(
         remove_provider_from_live_config,
@@ -174,7 +179,10 @@ fn startup_database_commands_yield_during_session_sync_contention() {
         kimi.id.clone()
     );
     query!(delete_provider, "kimi".into(), kimi.id.clone());
-    assert!(db.get_provider_by_id(&kimi.id, "kimi").unwrap().is_none());
+    assert!(db
+        .get_provider_by_id(&kimi.id, &AppType::Kimi)
+        .unwrap()
+        .is_none());
 }
 
 /// Representative commands per page a user can reach while session sync still
@@ -191,8 +199,9 @@ fn remaining_database_commands_yield_during_session_sync_contention() {
         serde_json::json!({}),
         None,
     );
-    db.save_provider("claude", &provider).unwrap();
-    db.set_current_provider("claude", &provider.id).unwrap();
+    db.save_provider(&AppType::Claude, &provider).unwrap();
+    db.set_current_provider(&AppType::Claude, &provider.id)
+        .unwrap();
     let app = tauri::test::mock_builder()
         .manage(AppState::new(db.clone()))
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
@@ -342,8 +351,9 @@ fn profile_and_universal_mutations_wait_for_their_serial_locks() {
         serde_json::json!({}),
         None,
     );
-    db.save_provider("claude", &provider).unwrap();
-    db.set_current_provider("claude", &provider.id).unwrap();
+    db.save_provider(&AppType::Claude, &provider).unwrap();
+    db.set_current_provider(&AppType::Claude, &provider.id)
+        .unwrap();
     let app = tauri::test::mock_builder()
         .manage(AppState::new(db.clone()))
         .build(tauri::test::mock_context(tauri::test::noop_assets()))

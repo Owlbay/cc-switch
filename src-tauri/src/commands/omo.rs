@@ -1,3 +1,4 @@
+use crate::app_config::AppType;
 use crate::error::AppError;
 use tauri::State;
 
@@ -12,19 +13,19 @@ pub async fn read_omo_local_file() -> Result<OmoLocalFileData, AppError> {
 
 #[tauri::command]
 pub async fn get_current_omo_provider_id(state: State<'_, AppState>) -> Result<String, String> {
-    let provider = state.db.get_current_omo_provider("opencode", "omo")?;
+    let provider = state
+        .db
+        .get_current_omo_provider(&AppType::OpenCode, "omo")?;
     Ok(provider.map(|p| p.id).unwrap_or_default())
 }
 
 #[tauri::command]
-pub async fn disable_current_omo(state: State<'_, AppState>) -> Result<(), String> {
-    let providers = state.db.get_all_providers("opencode")?;
-    for (id, p) in &providers {
-        if p.category.as_deref() == Some("omo") {
-            state.db.clear_omo_provider_current("opencode", id, "omo")?;
-        }
-    }
-    OmoService::delete_config_file(&STANDARD)?;
+pub async fn disable_current_omo(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    OmoService::disable_current(&state, &STANDARD)?;
+    crate::tray::refresh_tray_menu(&app);
     Ok(())
 }
 
@@ -39,20 +40,18 @@ pub async fn read_omo_slim_local_file() -> Result<OmoLocalFileData, AppError> {
 pub async fn get_current_omo_slim_provider_id(
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let provider = state.db.get_current_omo_provider("opencode", "omo-slim")?;
+    let provider = state
+        .db
+        .get_current_omo_provider(&AppType::OpenCode, "omo-slim")?;
     Ok(provider.map(|p| p.id).unwrap_or_default())
 }
 
 #[tauri::command]
-pub async fn disable_current_omo_slim(state: State<'_, AppState>) -> Result<(), String> {
-    let providers = state.db.get_all_providers("opencode")?;
-    for (id, p) in &providers {
-        if p.category.as_deref() == Some("omo-slim") {
-            state
-                .db
-                .clear_omo_provider_current("opencode", id, "omo-slim")?;
-        }
-    }
-    OmoService::delete_config_file(&SLIM)?;
+pub async fn disable_current_omo_slim(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    OmoService::disable_current(&state, &SLIM)?;
+    crate::tray::refresh_tray_menu(&app);
     Ok(())
 }

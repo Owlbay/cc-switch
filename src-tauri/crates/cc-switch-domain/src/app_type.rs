@@ -1,19 +1,13 @@
 use std::str::FromStr;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::error::DomainError;
 
-/// 应用类型
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+/// 应用类型。不走 serde：输出用 [`AppType::as_str`]，解析只走 [`FromStr`]（唯一的别名表）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AppType {
     Claude,
-    #[serde(
-        rename = "claude-desktop",
-        alias = "claude_desktop",
-        alias = "claudeDesktop"
-    )]
     ClaudeDesktop,
     Codex,
     Gemini,
@@ -28,8 +22,10 @@ pub enum AppType {
     Agy,
     Omp,
     Copilot,
-    #[serde(rename = "workbuddy", alias = "work-buddy")]
     WorkBuddy,
+    Codebuddy,
+    ZCode,
+    Qoder,
 }
 
 /// 一个应用支持哪些功能。每个应用都在 [`AppType::spec`] 里写全每一项，新增应用时漏写
@@ -145,9 +141,9 @@ impl AppType {
             AppType::Agy => AppSpec {
                 id: "agy",
                 additive: false,
-                local_proxy: false,
-                route_mode: false,
-                stack: false,
+                local_proxy: true,
+                route_mode: true,
+                stack: true,
             },
             AppType::Omp => AppSpec {
                 id: "omp",
@@ -170,6 +166,29 @@ impl AppType {
                 route_mode: false,
                 stack: false,
             },
+            AppType::Codebuddy => AppSpec {
+                id: "codebuddy",
+                additive: true,
+                local_proxy: false,
+                route_mode: false,
+                stack: false,
+            },
+            AppType::ZCode => AppSpec {
+                id: "zcode",
+                additive: true,
+                local_proxy: false,
+                route_mode: false,
+                stack: false,
+            },
+            // 国际版、国内版是同一个应用，按设备设置 `qoderEdition` 选数据目录和 CLI。
+            // 累加式（同 Kimi）：卡片存库，「添加」写进所选版本 settings.json 的 providers。
+            AppType::Qoder => AppSpec {
+                id: "qoder",
+                additive: true,
+                local_proxy: false,
+                route_mode: false,
+                stack: false,
+            },
         }
     }
 
@@ -177,8 +196,34 @@ impl AppType {
         self.spec().id
     }
 
+    /// 应用全称（产品名，不翻译）。Claude 与 Claude Desktop、Pi 与 Oh My Pi
+    /// 必须能区分，用户可见的错误文案和托盘菜单都用它，不要另建映射。
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            AppType::Claude => "Claude Code",
+            AppType::ClaudeDesktop => "Claude Desktop",
+            AppType::Codex => "Codex",
+            AppType::Gemini => "Gemini CLI",
+            AppType::GrokBuild => "Grok Build",
+            AppType::OpenCode => "OpenCode",
+            AppType::OpenClaw => "OpenClaw",
+            AppType::Hermes => "Hermes",
+            AppType::Pi => "Pi",
+            AppType::Mcode => "MiniMax Code",
+            AppType::Kimi => "Kimi Code",
+            AppType::Dsh => "DeepSeek Harness",
+            AppType::WorkBuddy => "WorkBuddy",
+            AppType::Agy => "Antigravity",
+            AppType::Omp => "Oh My Pi",
+            AppType::Copilot => "Copilot CLI",
+            AppType::Codebuddy => "CodeBuddy",
+            AppType::ZCode => "ZCode",
+            AppType::Qoder => "Qoder CLI",
+        }
+    }
+
     /// 所有应用，按默认顺序
-    pub const ALL: [AppType; 16] = [
+    pub const ALL: [AppType; 19] = [
         AppType::Claude,
         AppType::ClaudeDesktop,
         AppType::Codex,
@@ -195,10 +240,45 @@ impl AppType {
         AppType::Omp,
         AppType::Copilot,
         AppType::WorkBuddy,
+        AppType::Codebuddy,
+        AppType::ZCode,
+        AppType::Qoder,
     ];
 
     pub fn all() -> impl Iterator<Item = AppType> {
         Self::ALL.into_iter()
+    }
+
+    /// 按设置里的 `appOrder` 排好的全部应用（与前端 `orderAppIds` 同一规则）：保存的 ID
+    /// 依次在前，不认识的和重复的忽略；没保存的应用插在默认顺序里它前一个应用之后，
+    /// 前面都没有就放最前。
+    pub fn ordered(saved: Option<&[String]>) -> Vec<AppType> {
+        let mut ordered: Vec<AppType> = Vec::with_capacity(Self::ALL.len());
+        for id in saved.unwrap_or_default() {
+            if let Some(app) = Self::ALL.iter().find(|app| app.as_str() == id) {
+                if !ordered.contains(app) {
+                    ordered.push(app.clone());
+                }
+            }
+        }
+        for (index, app) in Self::ALL.iter().enumerate() {
+            if ordered.contains(app) {
+                continue;
+            }
+            let at = Self::ALL[..index]
+                .iter()
+                .rev()
+                .find_map(|prev| ordered.iter().position(|o| o == prev))
+                .map_or(0, |pos| pos + 1);
+            ordered.insert(at, app.clone());
+        }
+        ordered
+    }
+}
+
+impl std::fmt::Display for AppType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -226,10 +306,13 @@ impl FromStr for AppType {
                 Ok(AppType::Copilot)
             }
             "workbuddy" | "work-buddy" | "work_buddy" => Ok(AppType::WorkBuddy),
+            "codebuddy" | "codebuddy-code" | "codebuddy_code" => Ok(AppType::Codebuddy),
+            "zcode" | "z-code" | "z_code" => Ok(AppType::ZCode),
+            "qoder" | "qoder-cli" | "qodercli" => Ok(AppType::Qoder),
             other => Err(DomainError::localized(
                 "unsupported_app",
-                format!("不支持的应用标识: '{other}'。可选值: claude, claude-desktop, codex, gemini, grokbuild, opencode, openclaw, hermes, pi, mcode, kimi, dsh, agy, omp, copilot, workbuddy。"),
-                format!("Unsupported app id: '{other}'. Allowed: claude, claude-desktop, codex, gemini, grokbuild, opencode, openclaw, hermes, pi, mcode, kimi, dsh, agy, omp, copilot, workbuddy."),
+                format!("不支持的应用标识: '{other}'。可选值: claude, claude-desktop, codex, gemini, grokbuild, opencode, openclaw, hermes, pi, mcode, kimi, dsh, agy, omp, copilot, workbuddy, codebuddy, zcode, qoder。"),
+                format!("Unsupported app id: '{other}'. Allowed: claude, claude-desktop, codex, gemini, grokbuild, opencode, openclaw, hermes, pi, mcode, kimi, dsh, agy, omp, copilot, workbuddy, codebuddy, zcode, qoder."),
             )),
         }
     }
@@ -245,7 +328,7 @@ mod tests {
         let err = AppType::from_str("bogus").unwrap_err();
         assert_eq!(
             err.to_string(),
-            "不支持的应用标识: 'bogus'。可选值: claude, claude-desktop, codex, gemini, grokbuild, opencode, openclaw, hermes, pi, mcode, kimi, dsh, agy, omp, copilot, workbuddy。 (Unsupported app id: 'bogus'. Allowed: claude, claude-desktop, codex, gemini, grokbuild, opencode, openclaw, hermes, pi, mcode, kimi, dsh, agy, omp, copilot, workbuddy.)"
+            "不支持的应用标识: 'bogus'。可选值: claude, claude-desktop, codex, gemini, grokbuild, opencode, openclaw, hermes, pi, mcode, kimi, dsh, agy, omp, copilot, workbuddy, codebuddy, zcode, qoder。 (Unsupported app id: 'bogus'. Allowed: claude, claude-desktop, codex, gemini, grokbuild, opencode, openclaw, hermes, pi, mcode, kimi, dsh, agy, omp, copilot, workbuddy, codebuddy, zcode, qoder.)"
         );
         assert!(matches!(
             err,
